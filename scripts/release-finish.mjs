@@ -91,8 +91,9 @@ function selectedSteps() {
 function main() {
 	const version = rootVersion();
 	const actions = { 'gh-release': ghRelease, fixture: () => recordFixture(version) };
+	const steps = selectedSteps();
 	const failed = [];
-	for (const step of selectedSteps()) {
+	for (const step of steps) {
 		stdout.write(`\n── release-finish: ${step} (v${version})\n`);
 		try {
 			actions[step]();
@@ -102,7 +103,9 @@ function main() {
 		}
 	}
 	if (failed.length === 0) {
-		stdout.write(`\nv${version} is finished: release page created and upgrade fixture recorded.\n`);
+		stdout.write(steps.length === STEPS.length
+			? `\nv${version} is finished: release page created and upgrade fixture recorded.\n`
+			: `\nv${version}: ${steps.join(', ')} done.\n`);
 		return;
 	}
 	stdout.write(`\nnpm publish of v${version} succeeded, but the release is NOT finished. Still to run:\n`);
