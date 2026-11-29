@@ -49,7 +49,7 @@ The manifest's `writtenBy` lists the installed version of every package that did
 
 ## Adding a fixture when a release goes out
 
-After the release is published:
+`yarn release` does this itself, as the last step of `yarn release:finish` (`scripts/release-finish.mjs`, see [docs/releasing.md §4](../../docs/releasing.md#4-record-what-the-release-writes)), and commits and pushes the result. By hand, after the release is published:
 
 ```bash
 yarn workspace @optimystic/upgrade-check write-fixture <version>

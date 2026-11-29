@@ -69,8 +69,17 @@ yarn release
 reports the working-tree and upstream state, and waits for you to type `release` to confirm — then
 `yarn bump` (interactive version prompt, commits, tags, pushes), then `yarn pub` (build + publish each
 package), then `yarn await-published` (waits until npm serves every package at its new version — see
-[When the release is finished](#when-the-release-is-finished)), then `yarn gh-release` (creates the
-GitHub release page — see [step 5](#5-create-the-github-release)).
+[When the release is finished](#when-the-release-is-finished)), then `yarn release:finish`
+(`scripts/release-finish.mjs`), which creates the GitHub release page ([step 5](#5-create-the-github-release))
+and records the release's upgrade fixture ([step 4](#4-record-what-the-release-writes)).
+
+`yarn release:finish` runs after an irreversible publish, so a failing step is an unfinished release,
+not a failed one. It attempts every step even when one fails, then names the commands still left to
+run and exits non-zero. `yarn release:finish --only gh-release` or `--only fixture` runs one step; the
+fixture step skips recording when the version's fixture directory already exists, so it is safe to
+re-run. Before it existed, `yarn release` stopped at the release page and the fixture was a step a
+person had to remember, which is how 1.29.1 and 1.30.0 went out without one until they were recorded
+afterwards.
 
 The preflight is a **reminder, not a substitute**: it does not run `yarn check` for you. Publishing
 is irreversible for a given version number, so the confirmation is deliberate rather than a
@@ -151,19 +160,21 @@ See [When the release is finished](#when-the-release-is-finished) for what the w
 ### 4. Record what the release writes
 
 ```bash
-yarn workspace @optimystic/upgrade-check write-fixture {version}
+yarn release:finish --only fixture        # yarn release runs this
+# or by hand: yarn workspace @optimystic/upgrade-check write-fixture {version}, then commit and push
 ```
 
 Installs the packages just published into a scratch directory, has them write the upgrade-check
 scenario to each storage backend a deployment runs on, and packs the result into
-`packages/upgrade-check/fixtures/{version}/`. Commit it. From then on `yarn test` checks that every
+`packages/upgrade-check/fixtures/{version}/`, which the finish step commits and pushes. From then on `yarn test` checks that every
 later build still reads what this release wrote. Needs the network, and the packages must already be
 on npm: run it after `yarn await-published` has reported them all visible.
 
 ### 5. Create the GitHub release
 
 ```bash
-yarn gh-release              # yarn release runs this last
+yarn release:finish --only gh-release   # yarn release runs this
+yarn gh-release              # the same step on its own
 yarn gh-release --dry-run    # print the title and body; change nothing
 ```
 
@@ -202,7 +213,6 @@ All packages in the monorepo share the same version number. The `--recursive` fl
 
 - [ ] `yarn check` passes (lint + lint:docs + lint:deps + build + typecheck + check:rn + test + **test:integration**)
 - [ ] Clean working tree
-- [ ] `yarn release` (or `yarn bump` + `yarn pub` + `yarn await-published` separately), ending with `all N packages published and visible on npm at {version}`
+- [ ] `yarn release` (or `yarn bump` + `yarn pub` + `yarn await-published` + `yarn release:finish` separately); `await-published` ends with `all N packages published and visible on npm at {version}`
 - [ ] Only then: tell downstream repositories to upgrade
-- [ ] `yarn workspace @optimystic/upgrade-check write-fixture {version}`, and the new fixture committed
-- [ ] GitHub release created (`yarn gh-release`, which `yarn release` runs)
+- [ ] `yarn release:finish` ended with `v{version} is finished` — release page created, upgrade fixture recorded, committed and pushed (otherwise run the commands it names)

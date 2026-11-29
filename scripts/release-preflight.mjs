@@ -47,6 +47,7 @@ function report() {
 	stdout.write('  • yarn lint:deps         shared libp2p packages stay on one major (declared + installed)\n');
 	stdout.write('  • yarn build             every package compiles\n');
 	stdout.write('  • yarn typecheck         type-checks the packages whose build does not\n');
+	stdout.write('  • yarn check:rn          React Native entry bundles with Metro and compiles with Hermes\n');
 	stdout.write('  • yarn test              unit suites (fast, always-run)\n');
 	stdout.write('  • yarn test:integration  real-socket libp2p suites (env-gated, NOT in `yarn test`)\n\n');
 
