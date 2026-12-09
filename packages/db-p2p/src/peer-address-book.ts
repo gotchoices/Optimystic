@@ -431,23 +431,22 @@ interface MergedOffer {
  * per address instead of two.)
  *
  * NOTE: accepted tradeoff — putting this in the `peerStore.merge` wrapper chain beside
- * `throttleProtocolMerges` and `filterStorageClaimMerges` was proposed and declined. A wrapper
+ * `filterStorageClaimMerges` was proposed and declined. A wrapper
  * there is the tidier home, but it sits downstream of this module's own parse of the offer: it
  * would remove the peer store's 548 parses and still pay the ~152 this file spends parsing a wire
  * offer it is about to discard. Revisit only if a caller outside this module starts
  * offering addresses to the peer store directly — `test/unchanged-cohort-merges-nothing.integration.spec.ts`
  * is what would catch that.
  *
- * NOTE: accepted tradeoff — `peerStore.delete` is NOT wrapped to forget a peer's entry, the way
- * `throttleProtocolMerges` wraps it for its own bookkeeping, so {@link MERGED_ADDRS_TTL_MS} is the
- * only bound on a record deleted under us. That throttle *is* a peerStore wrapper and can hook
- * `delete`; this memo is not — its {@link PeerAddressBookHost} exposes `merge` and `get` and nothing
- * else — and monkey-patching `delete` from here to gain the hook would be worse than the TTL it
- * replaces. The exposure is small: no production path in this repository removes a peer record (the
- * only `peerStore.delete` here is that throttle's own wrapper, and p2p-fret's `fret-service` records
- * that libp2p never calls it), so this costs an embedding application that deletes a record directly
- * one TTL before the addresses come back, rather than the next offer. Revisit if a host turns up
- * that deletes peer records as part of normal operation.
+ * NOTE: accepted tradeoff — `peerStore.delete` is NOT wrapped to forget a peer's entry, so
+ * {@link MERGED_ADDRS_TTL_MS} is the only bound on a record deleted under us. A peerStore wrapper
+ * could hook `delete`; this memo is not one — its {@link PeerAddressBookHost} exposes `merge` and
+ * `get` and nothing else — and monkey-patching `delete` from here to gain the hook would be worse
+ * than the TTL it replaces. The exposure is small: no production path in this repository removes a
+ * peer record (p2p-fret's `fret-service` records that libp2p never calls it), so this costs an
+ * embedding application that deletes a record directly one TTL before the addresses come back,
+ * rather than the next offer. Revisit if a host turns up that deletes peer records as part of normal
+ * operation.
  */
 const mergedOffers = new WeakMap<PeerAddressBookHost, LruMap<string, MergedOffer>>()
 

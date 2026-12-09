@@ -4,9 +4,9 @@
  *
  * Two real libp2p nodes over loopback TCP, each running identify and the storage-claim filter. The
  * listener serves this network's `repo` protocol; the dialer registers no storage protocol and sends
- * requests on the listener's. libp2p merges each stream's protocol into the remote peer's peerStore
- * record on both ends (`libp2p-merges-protocol-per-stream.spec.ts`), so without the filter the
- * listener's record of the dialer names `repo` after the first request, and the key network
+ * requests on the listener's. libp2p merges a negotiated stream's protocol into the remote peer's
+ * peerStore record on both ends (`libp2p-merges-protocol-per-connection.spec.ts`), so without the
+ * filter the listener's record of the dialer names `repo` after the first request, and the key network
  * classifies the dialer as serving. Identify settles on both ends before the first stream, so a later
  * identify patch cannot erase the merge and hide that.
  */

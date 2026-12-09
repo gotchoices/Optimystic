@@ -46,16 +46,13 @@
  * the same connection first, stays pending there, and condemns it after the dead-connection delay,
  * which aborts the request's stream from this side.
  *
- * NOTE: libp2p (3.3.11) records a stream's protocol in the remote peer's peerStore record on every
- * stream, both ends — `peerStore.merge(remotePeer, { protocols: [protocol] })` in
- * `Connection.newStream` and in `onIncomingStream` — and each merge takes the peer's write lock. This
- * pool moves the requester's open, and that merge, off the request's critical path, but it does not
- * reduce the count: still one stream, so one merge, per request on each end. A stream carrying more
- * than one request was considered and declined (GitHub #40); libp2p/js-libp2p#3692 fixes it upstream
- * by merging each protocol once per connection, and until a libp2p release carries it
- * `protocol-merge-throttle.ts` lets one such merge per peer and protocol reach the store per minute.
- * For the repo and cluster protocols the merge never reaches the store: `storage-claim-filter.ts`
- * drops it and reads the record instead.
+ * NOTE: libp2p records a stream's protocol in the remote peer's peerStore record, both ends —
+ * `peerStore.merge(remotePeer, { protocols: [protocol] })` from `Connection.recordProtocol` — and
+ * that merge takes the peer's write lock. It is one merge per connection and protocol since
+ * libp2p/js-libp2p#3692 (libp2p 3.5.4), not one per stream, so the requests this pool carries no
+ * longer each pay one; a stream carrying more than one request was considered and declined
+ * (GitHub #40) while they did. For the repo and cluster protocols the merge never reaches the store:
+ * `storage-claim-filter.ts` drops it and reads the record instead.
  * An unchanged merge emits no `peer:update`, so it does not invalidate the key network's cached
  * records (`peer-record-cache.ts`).
  *

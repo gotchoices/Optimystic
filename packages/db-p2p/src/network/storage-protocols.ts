@@ -4,8 +4,8 @@
  *
  * Every site that names them builds them here: `RepoService` and `ClusterService` register them, their
  * clients dial them, the key network counts a remote peer as serving when its peerStore protocol list
- * names either (`membershipOf` in `libp2p-key-network.ts`), and the storage-claim filter keeps a
- * per-stream merge from putting either into a remote peer's record (`filterStorageClaimMerges` in
+ * names either (`membershipOf` in `libp2p-key-network.ts`), and the storage-claim filter keeps
+ * libp2p's protocol merge from putting either into a remote peer's record (`filterStorageClaimMerges` in
  * `network/storage-claim-filter.ts`), so that only the peer's own identify can. One place, so a
  * version bump of either protocol cannot leave membership reading the old id.
  *

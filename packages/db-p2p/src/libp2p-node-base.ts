@@ -65,7 +65,6 @@ import { assertCircuitRelayTransport, assertRelayAddrsAdvertisable, planRelayLis
 import { BootstrapContactTracker, planBootstrapTargets } from './network/bootstrap-contact.js';
 import { combineIdentifyObservers, identifyOnConnectionOpen, type IdentifyOnOpenHost } from './network/identify-on-open.js';
 import { IdentifyProgress } from './network/identify-progress.js';
-import { throttleProtocolMerges } from './network/protocol-merge-throttle.js';
 import { filterStorageClaimMerges } from './network/storage-claim-filter.js';
 import { buildRepoProtocol, storageServingProtocols } from './network/storage-protocols.js';
 import { KeyNetworkCohortReachability } from './network/cohort-reachability.js';
@@ -1903,13 +1902,9 @@ export async function createLibp2pNodeBase(
 	// bootstraps registers a different (network-namespaced) identify protocol, so it is
 	// never selected and can't drag this network's super-majority below quorum.
 	const protocolPrefix = `/optimystic/${options.networkName}`;
-	// libp2p merges a stream's protocol into the remote peer's record on every stream, both ends, at a
-	// cost that showed up on phones (GitHub #40). Until libp2p/js-libp2p#3692 ships, cap that at once a
-	// minute per peer and protocol; the module says when to delete this.
-	throttleProtocolMerges(node.peerStore, node.peerId);
-	// The same merge would record a peer that merely sends this node a storage request as serving
-	// storage; only the peer's own identify may say that. Installed outside the throttle, so a dropped
-	// merge never reaches its bookkeeping, and kept when the throttle goes.
+	// libp2p records a stream's protocol in the remote peer's record once per connection, both ends,
+	// and on the receiving end that would record a peer that merely sends this node a storage request
+	// as serving storage; only the peer's own identify may say that.
 	filterStorageClaimMerges(node.peerStore, node.peerId, protocolPrefix);
 
 	// A relay-naming listen address with no circuit-relay transport can never be reserved on. Checked

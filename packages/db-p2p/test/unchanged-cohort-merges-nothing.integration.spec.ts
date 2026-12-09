@@ -62,9 +62,8 @@ const isAddressMerge = (data: PeerData): boolean => {
 /**
  * Record every address merge each node sends its peer store, until `stop()`.
  *
- * Wrapped outside the node's own `peerStore.merge` wrappers (`throttleProtocolMerges`,
- * `filterStorageClaimMerges`, installed before `node.start()`), which is where a merge that reached
- * the store at all can be counted once. `mergePeerAddresses` reads `host.peerStore.merge` per call,
+ * Wrapped outside the node's own `peerStore.merge` wrapper (`filterStorageClaimMerges`, installed
+ * before `node.start()`), which is where a merge that reached the store at all can be counted once. `mergePeerAddresses` reads `host.peerStore.merge` per call,
  * so a wrapper installed this late is seen by the very next offer.
  */
 function recordAddressMerges(mesh: OptimysticNode[]): { merges: string[], stop: () => void } {
