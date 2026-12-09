@@ -62,8 +62,8 @@ function makeNetwork(first: unknown, terminal: unknown) {
 			dials += 1;
 			return streamReplaying(await encodeJson(payload)) as unknown;
 		},
-		recordPeerAddresses(peer: CorePeerId, addrs: string[]) {
-			events.push({ kind: 'record', peer: peer.toString(), addrs });
+		recordPeerAddresses(peerIdStr: string, addrs: string[]) {
+			events.push({ kind: 'record', peer: peerIdStr, addrs });
 		},
 		// The clients also hit this on the redirect path; record nothing, it has its own spec.
 		recordCoordinator() {},
@@ -181,7 +181,7 @@ describe('protocol clients learn peer addresses from their own messages', () => 
 			expect(byPeer.has(addressless.toString()), 'a member with no addresses has nothing to offer').to.equal(false);
 		});
 
-		it('skips unparseable peer ids without throwing', async () => {
+		it('carries an unreadable peer id through as text without derailing the traversal', async () => {
 			const startPeer = await makePeerId();
 			const good = await makePeerId();
 			const returned = makeRecord({
@@ -193,8 +193,12 @@ describe('protocol clients learn peer addresses from their own messages', () => 
 
 			await client.update(makeRecord({}));
 
+			// The id crosses this seam as the record spelled it, and `mergePeerAddresses` behind the
+			// seam is what decides it is not a peer id (peer-address-book.ts's module header). What
+			// this layer still owes is that one unreadable entry neither throws nor costs the
+			// readable entry behind it its offer.
 			const recorded = events.filter(e => e.kind === 'record') as Array<Extract<Event, { kind: 'record' }>>;
-			expect(recorded.map(e => e.peer)).to.deep.equal([good.toString()]);
+			expect(recorded.map(e => e.peer)).to.deep.equal(['not-a-peer-id', good.toString()]);
 		});
 	});
 

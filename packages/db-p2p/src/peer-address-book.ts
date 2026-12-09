@@ -25,6 +25,18 @@
  * `@multiformats/multiaddr` memoizes per instance, so the text an address was built from costs
  * nothing to get back — which is also why {@link unionPublishableAddrs} may key on that text to
  * de-duplicate without that counting as a second representation.
+ *
+ * **A peer identity travels as text and is decoded once, at the peer store.** The same rule read
+ * from the other end. Nothing between a message's peer map and `peerStore.merge` wants a `PeerId`:
+ * the code in between wants a map key and a log prefix, and both of those ARE the text. So
+ * {@link mergePeerAddresses} takes the identity as a string and calls `peerIdFromString` only on an
+ * offer it is about to write — an offer the memo skips, an addressless one, a self offer and a host
+ * with no peer store all cost no decode at all. That decode is not free: of the 114 `peerIdFromString`
+ * calls one steady-state commit spent, 40 were this ingress decoding ids whose offers were then
+ * skipped (gotchoices/Optimystic#70). Note the deliberate asymmetry with the addresses beside it:
+ * an address arrives parsed and is carried parsed, while an identity arrives as text and is carried
+ * as text. Both say the same thing — convert at the boundary that needs the other form, and nowhere
+ * else.
  */
 
 import type { PeerId } from '@libp2p/interface'
@@ -439,6 +451,18 @@ export const MERGED_ADDRS_MEMO_MAX_CHARS = 4096
 export interface MergePeerAddressesOptions {
 	/** The clock the memo's TTL reads; `Date.now` when omitted. Injected so the TTL needs no timers to test. */
 	now?: () => number
+	/**
+	 * Called with the canonical peer key immediately before the peerStore merge is dispatched — and
+	 * not at all for an offer the memo skipped, a self offer, or an undecodable id. A cache keyed on
+	 * the peer is dropped here, so it is dropped exactly when the record is about to change.
+	 *
+	 * The hook exists because the memo now skips nearly every offer: a caller that dropped its own
+	 * cache entry before calling would be throwing away a fresh record on every skip, and the next
+	 * cohort assembly would re-read the peer store to rebuild what it already had. It does NOT fire
+	 * for {@link restoreAgedOutAddresses}'s writes — those run inside the merge's `.then`, where a
+	 * cache's own `peer:update` listener is the whole of what is needed.
+	 */
+	beforeMerge?: (peerKey: string) => void
 }
 
 /**
@@ -772,8 +796,13 @@ async function restoreAgedOutAddresses(
 }
 
 /**
- * Write dialable addresses for `peerId` into the libp2p address book, from addresses
+ * Write dialable addresses for `peerIdStr` into the libp2p address book, from addresses
  * carried by an application-level message.
+ *
+ * The identity arrives as **text**, and is decoded exactly once — below the memo check, above the
+ * address validation — so that the offers this function declines cost no decode (see the module
+ * header's second rule, and {@link MergePeerAddressesOptions.beforeMerge} for the one thing a
+ * caller may still want to do at the moment of a dispatch).
  *
  * Trust boundary: a merged multiaddr only makes a dial *attempt* possible. The dialed
  * peer still authenticates by peer id at the noise handshake, so an address taken from
@@ -785,9 +814,10 @@ async function restoreAgedOutAddresses(
  * An offer identical to the one this host last dispatched for the same peer is skipped outright
  * (see {@link mergedOffers}) — silently, because 32 skips per commit would make the
  * `peer-address-book` tag unreadable, and because `peer-address-book:merge` is then the honest count
- * of merges actually sent. Everything below that check is unchanged: the caps, the validation and
- * its `WARN:` lines, and the failure log all behave as they did; the memo decides only whether the
- * body runs at all.
+ * of merges actually sent. Everything below that check behaves as it always did — the caps, the
+ * validation and its `WARN:` lines, the failure log — and the memo decides only whether any of it
+ * runs. The identity's decode is deliberately on that same side of the check, which is why a skip
+ * now costs a string compare and a map lookup and nothing else.
  *
  * An offer that IS dispatched is then checked against what the merge reports back, because the merge
  * resolving to the post-merge record makes that check free: an offered address missing from it has
@@ -797,31 +827,58 @@ async function restoreAgedOutAddresses(
  */
 export function mergePeerAddresses(
 	host: PeerAddressBookHost,
-	peerId: PeerId,
+	peerIdStr: string,
 	addrs: string[],
 	log: AddressLog,
 	options: MergePeerAddressesOptions = {}
 ): void {
 	// A self entry is meaningless to our own dialer and, for a relay-only self, self-referential.
-	if (peerId.toString() === host.peerId.toString()) return
+	// The cheap spelling compare here, the canonical one that costs a decode below: every producer
+	// writes a `PeerId.toString()`, so this is the compare that fires in practice.
+	if (peerIdStr === host.peerId.toString()) return
 	if (addrs.length === 0) return
 
 	const merge = host.peerStore?.merge
 	if (typeof merge !== 'function') return
 
 	const now = options.now ?? Date.now
-	const peerKey = peerId.toString()
+	// TWO KEYS for one peer, and they must not be crossed. `offeredKey` is the spelling the CALLER
+	// handed over; the memo is addressed by it, because the memo has to answer before the decode —
+	// skipping the decode on a redundant offer is the whole of this function's shape. `peerKey`
+	// below is the CANONICAL `PeerId.toString()`, and is the only spelling the repair path may
+	// compare against the `/p2p/<id>` text inside a stored address.
+	const offeredKey = peerIdStr
 	const memo = memoizableOffer(addrs)
 		? { offers: offersFor(host), key: offeredSetKey(addrs) }
 		: undefined
-	const last = memo?.offers.get(peerKey)
+	const last = memo?.offers.get(offeredKey)
 	if (memo !== undefined && last !== undefined && last.key === memo.key && now() - last.mergedAt < MERGED_ADDRS_TTL_MS) return
+
+	// The one decode in this function, and it is reached only by an offer that is about to be
+	// written. It sits above `parseCarriableMultiaddrs` so that an id we cannot read is still
+	// rejected before any address validation is paid for it — a record of nothing but garbage ids
+	// must not buy the address parse too.
+	let peerId: PeerId
+	try {
+		peerId = peerIdFromString(offeredKey)
+	} catch (err) {
+		// An id we cannot parse is not dialable by any route; the consensus path surfaces the
+		// resulting membership failure on its own.
+		log('WARN: unparseable peer id offered for address learning %s %o', offeredKey, err)
+		return
+	}
+	const peerKey = peerId.toString()
+	// The compare that costs the decode, run only when the cheap one above missed — mirroring how
+	// `isRelayComponent` defers to `samePeerId`. A peer id has a CIDv1 libp2p-key spelling as well
+	// as a base58btc one, and nothing stops a record naming this node in the other one; without
+	// this the node would merge wire-supplied addresses into its own peer-store record.
+	if (peerKey === host.peerId.toString()) return
 
 	const valid = parseCarriableMultiaddrs(addrs, log)
 	if (valid.length === 0) return
 	if (valid.length > MAX_MERGED_ADDRS_PER_PEER) {
 		log('peer-address-book:capped peer=%s offered=%d kept=%d',
-			peerId.toString().substring(0, 12), valid.length, MAX_MERGED_ADDRS_PER_PEER)
+			peerKey.substring(0, 12), valid.length, MAX_MERGED_ADDRS_PER_PEER)
 	}
 	// NOTE: the memo keys the set order-independently but this truncation is order-DEPENDENT, so an
 	// offer longer than the cap, re-arriving as the same set in a different order, is skipped even
@@ -832,11 +889,12 @@ export function mergePeerAddresses(
 	// the validation parse the skip currently saves.
 	const multiaddrs = valid.slice(0, MAX_MERGED_ADDRS_PER_PEER)
 
-	log('peer-address-book:merge peer=%s addrs=%d', peerId.toString().substring(0, 12), multiaddrs.length)
+	log('peer-address-book:merge peer=%s addrs=%d', peerKey.substring(0, 12), multiaddrs.length)
 	// Remembered at dispatch, not on resolution: a second offer of the same set arriving while the
 	// first is still in flight is just as redundant as one arriving after it. `repairedAt` rides
 	// across the replacement, so offering a different set cannot reset the repair window.
-	if (memo !== undefined) memo.offers.set(peerKey, { key: memo.key, mergedAt: now(), repairedAt: last?.repairedAt })
+	if (memo !== undefined) memo.offers.set(offeredKey, { key: memo.key, mergedAt: now(), repairedAt: last?.repairedAt })
+	options.beforeMerge?.(peerKey)
 	// `merge` is async and nothing downstream awaits the address book — the very next dial
 	// either sees the entry or falls back to the same failure it had before. Log a rejection
 	// rather than swallowing it: a persistently failing peerStore is exactly the condition
@@ -851,16 +909,19 @@ export function mergePeerAddresses(
 			// one-per-TTL window lives, and only on a host that can `patch`.
 			if (memo === undefined || typeof host.peerStore?.patch !== 'function') return
 			const stored = storedAddressesOf(resolved)
+			// `peerKey` here, not `offeredKey`: these two compare a stored address's trailing
+			// `/p2p/<id>` against the peer, and the store spells that canonically.
 			if (stored === undefined || everyOfferedIsStored(multiaddrs, stored, peerKey)) return
-			if (!claimRepairWindow(memo.offers, peerKey, memo.key, now)) return
+			// `offeredKey` here, and in `forgetOffer` below: both address the MEMO.
+			if (!claimRepairWindow(memo.offers, offeredKey, memo.key, now)) return
 			await restoreAgedOutAddresses(host, peerId, peerKey, multiaddrs, stored, log,
-				() => { forgetOffer(memo.offers, peerKey, memo.key) })
+				() => { forgetOffer(memo.offers, offeredKey, memo.key) })
 		})
 		.catch((err: unknown) => {
 			// Forget it, so the next offer of this set retries rather than being suppressed for a
 			// TTL by a merge that never landed.
-			if (memo !== undefined) forgetOffer(memo.offers, peerKey, memo.key)
-			log('WARN: peerStore.merge failed peer=%s %o', peerId.toString().substring(0, 12), err)
+			if (memo !== undefined) forgetOffer(memo.offers, offeredKey, memo.key)
+			log('WARN: peerStore.merge failed peer=%s %o', peerKey.substring(0, 12), err)
 		})
 }
 
@@ -873,15 +934,21 @@ export type RecordPeerMap = Record<string, { multiaddrs?: string[] } | undefined
  *
  * The one traversal shared by both record ingress points — `ClusterService` (inbound, from the
  * coordinator) and `ClusterClient` (outbound, from a member's reply) — so the entries a record is
- * allowed to introduce are bounded in one place rather than two. Entries with no addresses, with
- * an id equal to `skipId`, or with an unparseable id are dropped; everything past
- * {@link MAX_LEARNED_PEERS_PER_RECORD} candidates is dropped with a log line. The per-address
- * validation, the per-peer cap, and the trust boundary live behind `sink`
- * (see {@link mergePeerAddresses}).
+ * allowed to introduce are bounded in one place rather than two. Entries with no addresses or with
+ * an id equal to `skipId` are dropped; everything past {@link MAX_LEARNED_PEERS_PER_RECORD}
+ * candidates is dropped with a log line. The per-address validation, the per-peer cap, the decode
+ * of the id itself, and the trust boundary all live behind `sink` (see {@link mergePeerAddresses}).
+ *
+ * The record's key is handed to `sink` as the text it arrived as, undecoded: in the steady state
+ * every one of these offers is one the sink's memo refuses, so decoding here would be ~40 base-x
+ * decodes per commit paid to be discarded (gotchoices/Optimystic#70). The cap below still counts
+ * **candidates rather than successes**, which is what keeps a record of nothing but garbage ids
+ * from spending unbounded work: each candidate costs one failed decode wherever that decode
+ * happens, and this stops the traversal regardless of how many of them the sink accepts.
  */
 export function mergeRecordPeerAddresses(
 	peers: RecordPeerMap | undefined,
-	sink: (peerId: PeerId, addrs: string[]) => void,
+	sink: (peerIdStr: string, addrs: string[]) => void,
 	log: AddressLog,
 	skipId?: string
 ): void {
@@ -890,22 +957,11 @@ export function mergeRecordPeerAddresses(
 		const addrs = peer?.multiaddrs ?? []
 		if (addrs.length === 0 || idStr === skipId) continue
 		if (offered >= MAX_LEARNED_PEERS_PER_RECORD) {
-			// Count candidates, not successes, so a record full of unparseable ids cannot spend
-			// unbounded parse attempts and log lines either.
 			log('peer-address-book:record-capped kept=%d', MAX_LEARNED_PEERS_PER_RECORD)
 			return
 		}
 		offered += 1
-		let pid: PeerId
-		try {
-			pid = peerIdFromString(idStr)
-		} catch (err) {
-			// An id we cannot parse is not dialable by any route; the consensus path surfaces the
-			// resulting membership failure on its own.
-			log('WARN: record carried an unparseable peer id %s %o', idStr, err)
-			continue
-		}
-		sink(pid, addrs)
+		sink(idStr, addrs)
 	}
 }
 

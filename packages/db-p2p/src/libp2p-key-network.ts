@@ -805,11 +805,16 @@ export class Libp2pKeyPeerNetwork implements IKeyNetwork, IPeerNetwork {
 	 * the rules and the trust boundary; this is the {@link IPeerNetwork} entry point every
 	 * protocol client dials through.
 	 */
-	public recordPeerAddresses(peerId: PeerId, multiaddrs: string[]): void {
-		// Dropped ahead of the merge, so a lookup in the moment before the merge's `peer:update`
-		// re-reads the record rather than serving the one from before this node was taught.
-		this.peerRecords.invalidate(peerId.toString())
-		mergePeerAddresses(this.libp2p, peerId, multiaddrs, this.addressLog)
+	public recordPeerAddresses(peerIdStr: string, multiaddrs: string[]): void {
+		// The cache entry is dropped through `beforeMerge` rather than here, so it is dropped only
+		// for an offer actually being written — early enough that a lookup in the moment before the
+		// merge's `peer:update` re-reads the record rather than serving the one from before this
+		// node was taught, and not at all for the offers the memo skips. Dropping it here instead
+		// would throw away a fresh record on nearly every offer a commit makes and make the next
+		// cohort assembly re-read the peer store, which is the cost `PeerRecordCache` exists to
+		// avoid.
+		mergePeerAddresses(this.libp2p, peerIdStr, multiaddrs, this.addressLog,
+			{ beforeMerge: peerKey => this.peerRecords.invalidate(peerKey) })
 	}
 
 	/**

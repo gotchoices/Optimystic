@@ -24,8 +24,15 @@ export type IPeerNetwork = {
    * recipient keep them.
    *
    * Addresses are multiaddr strings (matching `ClusterPeers` / `RedirectPayload`), so
-   * db-core needs no multiaddr dependency. Implementations without an address book
-   * omit this method.
+   * db-core needs no multiaddr dependency. The peer's identity crosses as text for a
+   * related reason: both arrive as text in the message this seam exists to drain, and
+   * the implementation decodes the id once, at the one boundary that needs the decoded
+   * form (libp2p's peer store). An offer the implementation declines — because it has
+   * already written that exact address set for that peer — then costs no decode at all.
+   *
+   * Note the deliberate asymmetry with `connect(peerId: PeerId, …)` above: a caller
+   * there is about to dial, so it holds a decoded id already and passing text would mean
+   * decoding it again. Implementations without an address book omit this method.
    */
-  recordPeerAddresses?(peerId: PeerId, multiaddrs: string[]): void;
+  recordPeerAddresses?(peerIdStr: string, multiaddrs: string[]): void;
 }

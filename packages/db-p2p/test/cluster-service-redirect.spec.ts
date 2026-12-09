@@ -30,7 +30,7 @@ const makeComponents = (opts: {
 	cluster: ICluster,
 	peerId?: PeerId,
 	getConnectionAddrs?: (pid: PeerId) => string[],
-	recordPeerAddresses?: (pid: PeerId, multiaddrs: string[]) => void,
+	recordPeerAddresses?: (pidStr: string, multiaddrs: string[]) => void,
 	/** Only for the no-resolver path: `getPeerAddrs` reads `components.libp2p` as its last resort. */
 	libp2p?: unknown
 }): ClusterServiceComponents => ({
@@ -336,7 +336,7 @@ describe('ClusterService redirect logic', () => {
 		/** Component sink that records every (peer, addrs) offer, in order. */
 		const makeSink = () => {
 			const offers: Array<{ peer: string, addrs: string[] }> = [];
-			return { offers, sink: (pid: PeerId, addrs: string[]) => { offers.push({ peer: pid.toString(), addrs }); } };
+			return { offers, sink: (pidStr: string, addrs: string[]) => { offers.push({ peer: pidStr, addrs }); } };
 		};
 
 		it('offers every non-self peer\'s addresses on the process-locally path', async () => {
@@ -379,7 +379,7 @@ describe('ClusterService redirect logic', () => {
 			expect(offers.map(o => o.peer)).to.have.members([a.toString(), b.toString()]);
 		});
 
-		it('skips peers with no multiaddrs and unparseable peer ids', async () => {
+		it('skips peers with no multiaddrs, and hands an unreadable id to the sink to judge', async () => {
 			const self = await makePeerId();
 			const a = await makePeerId();
 			const b = await makePeerId();
@@ -394,7 +394,12 @@ describe('ClusterService redirect logic', () => {
 			peers['not-a-peer-id'] = { multiaddrs: [ADDR_B], publicKey: 'stub-public-key' };
 			await service.processOperation({ operation: 'update', record: makeRecord(peers) });
 
-			expect(offers.map(o => o.peer), 'only the addressed, parseable, non-self peer').to.deep.equal([a.toString()]);
+			// Addressless and self entries are the traversal's own business. Whether an id is a peer
+			// id is NOT any more: the key crosses this seam as text and `mergePeerAddresses` decodes
+			// it once, on the offers it is actually about to write (peer-address-book.ts's module
+			// header). So the unreadable id is offered here, and rejected one layer down.
+			expect(offers.map(o => o.peer), 'the addressed non-self entries, self excluded')
+				.to.deep.equal([a.toString(), 'not-a-peer-id']);
 		});
 
 		it('processes normally when no recordPeerAddresses component is wired', async () => {

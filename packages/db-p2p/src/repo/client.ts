@@ -193,7 +193,10 @@ export class RepoClient extends ProtocolClient implements IRepo {
 			// Learn the redirect target's addresses BEFORE dialing it: the redirect is the only
 			// notice we get that this peer matters, and if it is relay-only we have no address
 			// for it at all. Merging after the dial would help only some later hop.
-			this.peerNetwork.recordPeerAddresses?.(nextId, next.addrs ?? [])
+			// `nextId.toString()` rather than the payload's raw `next.id`, as in `ClusterClient`: the
+			// decode has already happened for the client below, and the address book's memo and
+			// record-cache drop are both keyed on the spelling passed here.
+			this.peerNetwork.recordPeerAddresses?.(nextId.toString(), next.addrs ?? [])
 			// Cache hint: a follow-up op on this block can dial the target directly.
 			const coordinated = this.coordinatedBlockId(operations)
 			if (coordinated) this.recordCoordinatorHint(coordinated, nextId)

@@ -133,7 +133,7 @@ describe('a relearned address comes back', () => {
 
 		await node.peerStore.merge(peer, { protocols: [RECORD_PROTOCOL] });
 
-		mergePeerAddresses(host, peer, offered, log, { now });
+		mergePeerAddresses(host, peer.toString(), offered, log, { now });
 		const learned = await recordHolding(node, peer, 2, 'the offered addresses to be readable');
 		expect(addressTexts(learned)).to.deep.equal(stored);
 		// Nothing went missing, so nothing was repaired. This is what says the offered-against-stored
@@ -149,7 +149,7 @@ describe('a relearned address comes back', () => {
 			.to.deep.equal([]);
 
 		clock += MERGED_ADDRS_TTL_MS;
-		mergePeerAddresses(host, peer, offered, log, { now });
+		mergePeerAddresses(host, peer.toString(), offered, log, { now });
 
 		// Before the repair this is where the mechanism died: the re-offer the TTL exists for was
 		// dispatched, the peer store accepted it, and the addresses stayed invisible for good.

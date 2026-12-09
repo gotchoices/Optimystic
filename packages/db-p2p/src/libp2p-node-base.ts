@@ -1347,10 +1347,10 @@ function storageProtocolServices(
 				// by key position this is often the ONLY way this node learns how to reach a
 				// relay-only sibling. Same late-binding shape as getConnectionAddrs above:
 				// the node resolves at request time, not at service construction.
-				recordPeerAddresses: (peerId: any, multiaddrs: string[]) => {
+				recordPeerAddresses: (peerIdStr: string, multiaddrs: string[]) => {
 					const node = liveNode();
 					if (!node) return;
-					mergePeerAddresses(node, peerId, multiaddrs, addressLog);
+					mergePeerAddresses(node, peerIdStr, multiaddrs, addressLog);
 				}
 			});
 		},

@@ -106,7 +106,11 @@ export class ClusterClient extends ProtocolClient implements ICluster {
 			// Learn the redirect target's addresses BEFORE dialing it: the redirect is the only
 			// notice we get that this peer matters, and if it is relay-only we have no address
 			// for it at all. Merging after the dial would help only some later hop.
-			this.peerNetwork.recordPeerAddresses?.(nextId, next.addrs ?? [])
+			// `nextId.toString()`, not the raw `next.id` off the payload: the target has just been
+			// decoded to build the client below, so the canonical spelling is free here
+			// (`@libp2p/peer-id` memoizes `toString()`), and keying the address book's memo on a
+			// canonical id is what keeps two spellings of one peer from occupying two slots.
+			this.peerNetwork.recordPeerAddresses?.(nextId.toString(), next.addrs ?? [])
 			this.recordCoordinatorForRecordIfSupported(record, nextId)
 			const nextClient = ClusterClient.create(nextId, this.peerNetwork, this.protocolPrefix, this.rpcDeadlines)
 			// Thread the caller's *original* options through the redirect hop (the
@@ -132,7 +136,7 @@ export class ClusterClient extends ProtocolClient implements ICluster {
 	private recordRecordPeerAddresses(record: ClusterRecord): void {
 		const sink = this.peerNetwork.recordPeerAddresses
 		if (!sink) return
-		mergeRecordPeerAddresses(record?.peers, (pid, addrs) => sink.call(this.peerNetwork, pid, addrs), log)
+		mergeRecordPeerAddresses(record?.peers, (pidStr, addrs) => sink.call(this.peerNetwork, pidStr, addrs), log)
 	}
 
   /**

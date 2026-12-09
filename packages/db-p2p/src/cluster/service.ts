@@ -53,7 +53,7 @@ export interface ClusterServiceComponents extends BaseComponents {
 	 * node can later dial a cohort sibling it has never had a connection to. Omitted →
 	 * no address learning (the pre-existing behavior).
 	 */
-	recordPeerAddresses?: (peerId: PeerId, multiaddrs: string[]) => void
+	recordPeerAddresses?: (peerIdStr: string, multiaddrs: string[]) => void
 }
 
 export interface ClusterServiceInit extends InboundStreamAuthorizationInit {

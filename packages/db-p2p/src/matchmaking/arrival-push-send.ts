@@ -98,7 +98,7 @@ export function createArrivalPushSend(deps: ArrivalPushSendDeps): ArrivalPushDri
 		// bounded by provider arrivals × capacityBudget). If that shows up as abuse, require the hint's peer to
 		// equal the participant that signed the registration.
 		if (target.addr !== undefined) {
-			mergePeerAddresses(node, target.peerId, [target.addr], log);
+			mergePeerAddresses(node, target.peerId.toString(), [target.addr], log);
 		}
 		try {
 			return await requestResponse(node, target.peerId, protocol, frame, maxBytes, streamOpen);

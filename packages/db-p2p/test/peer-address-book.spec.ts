@@ -157,7 +157,7 @@ describe('peer-address-book', () => {
 			// The `toString()` is the wire hop a real offer makes: a producer publishes text, and
 			// `mergePeerAddresses` consumes text (see peer-address-book.ts's module header).
 			const offered = unionPublishableAddrs(proven.map(a => multiaddr(a)), claimed.map(a => multiaddr(a))).map(a => a.toString());
-			mergePeerAddresses(host, other, offered, log);
+			mergePeerAddresses(host, other.toString(), offered, log);
 
 			const kept = merged[0]!.multiaddrs.map(ma => ma.toString());
 			expect(kept, 'the cap keeps the leading addresses').to.have.length(MAX_MERGED_ADDRS_PER_PEER);
@@ -362,7 +362,7 @@ describe('peer-address-book', () => {
 
 			// The exact address shape a relay-only cohort member carries in `ClusterRecord.peers`.
 			const circuit = `/ip4/127.0.0.1/tcp/60609/ws/p2p/${relay.toString()}/p2p-circuit`;
-			mergePeerAddresses(host, other, [circuit], log);
+			mergePeerAddresses(host, other.toString(), [circuit], log);
 
 			expect(merged).to.have.length(1);
 			expect(merged[0]!.id.toString()).to.equal(other.toString());
@@ -374,9 +374,44 @@ describe('peer-address-book', () => {
 			const { host, merged } = makeHost(self);
 			const { log } = makeLog();
 
-			mergePeerAddresses(host, self, addrs(2), log);
+			mergePeerAddresses(host, self.toString(), addrs(2), log);
 
 			expect(merged, 'a self entry is meaningless to our own dialer').to.have.length(0);
+		});
+
+		it('never merges for this node named in a non-canonical spelling', async () => {
+			const self = await makePeerId();
+			const { host, merged } = makeHost(self);
+			const { log } = makeLog();
+
+			// A peer id has a CIDv1 libp2p-key spelling as well as the base58btc one every producer
+			// writes, and nothing stops a record naming this node in the other. The cheap text
+			// compare cannot see it, and the canonical compare that can sits BELOW the memo gate —
+			// so this is the one behaviour the decode-late restructure could silently lose, and
+			// losing it has the node merging wire-supplied addresses into its own peerStore record.
+			const cidSpelling = self.toCID().toString();
+			expect(cidSpelling, 'precondition: a spelling equal text cannot catch').to.not.equal(self.toString());
+
+			mergePeerAddresses(host, cidSpelling, addrs(1), log);
+
+			expect(merged, 'a self entry is meaningless to our own dialer, however it is spelled').to.have.length(0);
+		});
+
+		it('logs and skips an id that is not a peer id, above the address validation', async () => {
+			const self = await makePeerId();
+			const { host, merged } = makeHost(self);
+			const { log, lines } = makeLog();
+
+			// The id arrives as text — a record's peer-map key, a redirect payload's `id` — so this
+			// is where one that is not a peer id is rejected. Offering it a garbage ADDRESS too
+			// pins the ORDER: an id we cannot read must not buy the address validation.
+			expect(() => mergePeerAddresses(host, 'not-a-peer-id', ['garbage'], log)).to.not.throw();
+
+			expect(merged).to.have.length(0);
+			expect(lines.filter(l => l.startsWith('WARN: unparseable peer id offered for address learning')))
+				.to.have.length(1);
+			expect(lines.filter(l => l.startsWith('WARN: invalid multiaddr')),
+				'the id is rejected before a single address is parsed for it').to.have.length(0);
 		});
 
 		it('drops unparseable addresses (and logs them) rather than throwing', async () => {
@@ -386,7 +421,7 @@ describe('peer-address-book', () => {
 			const { log, lines } = makeLog();
 
 			// '' parses as the root multiaddr `/` — syntactically valid, addresses nothing.
-			mergePeerAddresses(host, other, ['/ip4/127.0.0.1/tcp/4001', 'garbage', ''], log);
+			mergePeerAddresses(host, other.toString(), ['/ip4/127.0.0.1/tcp/4001', 'garbage', ''], log);
 
 			expect(merged).to.have.length(1);
 			expect(merged[0]!.multiaddrs.map(m => m.toString())).to.deep.equal(['/ip4/127.0.0.1/tcp/4001']);
@@ -400,7 +435,7 @@ describe('peer-address-book', () => {
 			const { host, merged } = makeHost(self);
 			const { log } = makeLog();
 
-			mergePeerAddresses(host, other, ['garbage', 'also-garbage'], log);
+			mergePeerAddresses(host, other.toString(), ['garbage', 'also-garbage'], log);
 
 			expect(merged).to.have.length(0);
 		});
@@ -411,7 +446,7 @@ describe('peer-address-book', () => {
 			const { host, merged } = makeHost(self);
 			const { log, lines } = makeLog();
 
-			mergePeerAddresses(host, other, addrs(MAX_MERGED_ADDRS_PER_PEER + 5), log);
+			mergePeerAddresses(host, other.toString(), addrs(MAX_MERGED_ADDRS_PER_PEER + 5), log);
 
 			expect(merged).to.have.length(1);
 			expect(merged[0]!.multiaddrs).to.have.length(MAX_MERGED_ADDRS_PER_PEER);
@@ -425,7 +460,7 @@ describe('peer-address-book', () => {
 			const { log, lines } = makeLog();
 
 			// Synchronous by contract: nothing downstream awaits the address book.
-			expect(() => mergePeerAddresses(host, other, addrs(1), log)).to.not.throw();
+			expect(() => mergePeerAddresses(host, other.toString(), addrs(1), log)).to.not.throw();
 			await flush();
 
 			expect(lines.some(l => l.startsWith('WARN: peerStore.merge failed')), 'a persistently failing peerStore is exactly what would make this mechanism silently inert').to.equal(true);
@@ -436,7 +471,7 @@ describe('peer-address-book', () => {
 			const other = await makePeerId();
 			const { log } = makeLog();
 
-			expect(() => mergePeerAddresses({ peerId: self }, other, addrs(1), log)).to.not.throw();
+			expect(() => mergePeerAddresses({ peerId: self }, other.toString(), addrs(1), log)).to.not.throw();
 		});
 
 		it('is a no-op for an empty address list', async () => {
@@ -445,7 +480,7 @@ describe('peer-address-book', () => {
 			const { host, merged } = makeHost(self);
 			const { log } = makeLog();
 
-			mergePeerAddresses(host, other, [], log);
+			mergePeerAddresses(host, other.toString(), [], log);
 
 			expect(merged).to.have.length(0);
 		});
@@ -473,16 +508,37 @@ describe('peer-address-book', () => {
 			const { log, lines } = makeLog();
 			const offered = addrs(3);
 
-			mergePeerAddresses(host, other, offered, log);
+			mergePeerAddresses(host, other.toString(), offered, log);
 			// Reversed on purpose: the inbound record path and the outbound one build their lists
 			// independently, so the memo must identify the SET, not the order it arrived in.
-			mergePeerAddresses(host, other, [...offered].reverse(), log);
+			mergePeerAddresses(host, other.toString(), [...offered].reverse(), log);
 
 			expect(merged, 'the peer store must not be asked to rewrite a record it already holds')
 				.to.have.length(1);
 			// A skip logs nothing — 32 of them per commit would make the tag unreadable — which is
 			// what makes `peer-address-book:merge` the honest count of merges actually sent.
 			expect(lines.filter(l => l.startsWith('peer-address-book:merge'))).to.have.length(1);
+		});
+
+		it('does not drop a cache entry through beforeMerge for an offer it skips', async () => {
+			const self = await makePeerId();
+			const other = await makePeerId();
+			const { host, merged } = makeHost(self);
+			const { log } = makeLog();
+			const dropped: string[] = [];
+			const beforeMerge = (peerKey: string) => { dropped.push(peerKey); };
+			const offered = addrs(2);
+
+			mergePeerAddresses(host, other.toString(), offered, log, { beforeMerge });
+			mergePeerAddresses(host, other.toString(), offered, log, { beforeMerge });
+
+			// This hook is where `Libp2pKeyPeerNetwork` drops the peer's `PeerRecordCache` entry.
+			// Firing it on a skipped offer would throw away a fresh record on nearly every offer a
+			// commit makes, and send the next cohort assembly back to the peer store for a record
+			// it already had — the cost that cache exists to avoid.
+			expect(merged).to.have.length(1);
+			expect(dropped, 'the hook marks a record about to change, not an offer made')
+				.to.deep.equal([other.toString()]);
 		});
 
 		it('merges at once when the set really changes', async () => {
@@ -493,8 +549,8 @@ describe('peer-address-book', () => {
 			const first = '/ip4/10.0.0.5/tcp/4001';
 			const second = '/ip4/192.168.1.9/tcp/4001';
 
-			mergePeerAddresses(host, other, [first], log);
-			mergePeerAddresses(host, other, [first, second], log);
+			mergePeerAddresses(host, other.toString(), [first], log);
+			mergePeerAddresses(host, other.toString(), [first, second], log);
 
 			// The case that matters — a phone that moved networks — needs no event wiring: a
 			// different set keys differently, so the memo simply misses. That is why this is a memo
@@ -512,13 +568,13 @@ describe('peer-address-book', () => {
 			let clock = 1_000;
 			const now = () => clock;
 
-			mergePeerAddresses(host, other, offered, log, { now });
+			mergePeerAddresses(host, other.toString(), offered, log, { now });
 			clock += MERGED_ADDRS_TTL_MS - 1;
-			mergePeerAddresses(host, other, offered, log, { now });
+			mergePeerAddresses(host, other.toString(), offered, log, { now });
 			expect(merged, 'inside the TTL the offer is still redundant').to.have.length(1);
 
 			clock += 1;
-			mergePeerAddresses(host, other, offered, log, { now });
+			mergePeerAddresses(host, other.toString(), offered, log, { now });
 
 			// The TTL exists for the one thing libp2p reports by no event: the peer store dropping a
 			// record, or ageing an address out of one, from under us.
@@ -532,8 +588,8 @@ describe('peer-address-book', () => {
 			const { log } = makeLog();
 			const offered = addrs(MERGED_ADDRS_MEMO_MAX_OFFERED + 1);
 
-			mergePeerAddresses(host, other, offered, log);
-			mergePeerAddresses(host, other, offered, log);
+			mergePeerAddresses(host, other.toString(), offered, log);
+			mergePeerAddresses(host, other.toString(), offered, log);
 
 			// The offered list is attacker-authored and the memo holds the whole of it as its key,
 			// so above the bound this behaves exactly as it did before the memo existed — otherwise
@@ -552,8 +608,8 @@ describe('peer-address-book', () => {
 			// 8 MiB cluster frame carries 64 peers' worth of them.
 			const offered = [addrs(1)[0]!, 'x'.repeat(MERGED_ADDRS_MEMO_MAX_CHARS)];
 
-			mergePeerAddresses(host, other, offered, log);
-			mergePeerAddresses(host, other, offered, log);
+			mergePeerAddresses(host, other.toString(), offered, log);
+			mergePeerAddresses(host, other.toString(), offered, log);
 
 			expect(merged, 'an offer too large to hold must behave as it did before the memo').to.have.length(2);
 		});
@@ -568,8 +624,8 @@ describe('peer-address-book', () => {
 			const { log } = makeLog();
 			const offered = addrs(2);
 
-			mergePeerAddresses(a.host, other, offered, log);
-			mergePeerAddresses(b.host, other, offered, log);
+			mergePeerAddresses(a.host, other.toString(), offered, log);
+			mergePeerAddresses(b.host, other.toString(), offered, log);
 
 			expect(a.merged).to.have.length(1);
 			expect(b.merged, "a second node's address book is still empty and must be written")
@@ -586,10 +642,10 @@ describe('peer-address-book', () => {
 			const { log } = makeLog();
 			const offered = addrs(2);
 
-			mergePeerAddresses(host, other, offered, log);
+			mergePeerAddresses(host, other.toString(), offered, log);
 			await flush();
 			broken = false;
-			mergePeerAddresses(host, other, offered, log);
+			mergePeerAddresses(host, other.toString(), offered, log);
 			await flush();
 
 			// A merge that never landed taught the store nothing, so remembering it would suppress
@@ -608,10 +664,10 @@ describe('peer-address-book', () => {
 			// key, `[a, 'b c']` spells the same text as the honest `[a, b, c]`, and the crafted
 			// offer is still dispatched (its `a` is valid) — so it would record the honest set's key
 			// and suppress that set's merge for a TTL, losing two of the peer's addresses.
-			mergePeerAddresses(host, other, [a, `${b} ${c}`], log);
+			mergePeerAddresses(host, other.toString(), [a, `${b} ${c}`], log);
 			expect(merged, "the crafted offer merges the one address of it that parses").to.have.length(1);
 
-			mergePeerAddresses(host, other, [a, b, c], log);
+			mergePeerAddresses(host, other.toString(), [a, b, c], log);
 
 			expect(merged, 'and must not have claimed the honest set as already merged').to.have.length(2);
 			expect(merged[1]!.multiaddrs.map(m => m.toString())).to.deep.equal([a, b, c]);
@@ -666,7 +722,7 @@ describe('peer-address-book', () => {
 			let clock = 1_000;
 			const now = () => clock;
 
-			mergePeerAddresses(host, other, addrs(2), log, { now });
+			mergePeerAddresses(host, other.toString(), addrs(2), log, { now });
 			await flush();
 			expect(patched, 'an address the record does not hold is taken out of storage and rewritten')
 				.to.have.length(1);
@@ -674,13 +730,13 @@ describe('peer-address-book', () => {
 
 			// A DIFFERENT set, so the memo misses and the offer is dispatched. The window must survive
 			// the memo entry being replaced, or varying the offered set per message buys a fresh one.
-			mergePeerAddresses(host, other, addrs(3), log, { now });
+			mergePeerAddresses(host, other.toString(), addrs(3), log, { now });
 			await flush();
 			expect(patched, 'a second repair inside the TTL would be two more writes per offer')
 				.to.have.length(1);
 
 			clock += MERGED_ADDRS_TTL_MS;
-			mergePeerAddresses(host, other, addrs(3), log, { now });
+			mergePeerAddresses(host, other.toString(), addrs(3), log, { now });
 			await flush();
 
 			// The window is a bound, not a one-shot: an address that lapses again is repaired again.
@@ -700,7 +756,7 @@ describe('peer-address-book', () => {
 			};
 			const { log } = makeLog();
 
-			mergePeerAddresses(host, other, addrs(2), log);
+			mergePeerAddresses(host, other.toString(), addrs(2), log);
 			await flush();
 
 			// A resolution with no address list is NO INFORMATION, not an empty address list. Read the
@@ -720,10 +776,10 @@ describe('peer-address-book', () => {
 	describe('mergeRecordPeerAddresses', () => {
 		const ADDR = '/ip4/10.0.0.5/tcp/5001';
 
-		/** Sink recording every (peer, addrs) offer, in order. */
+		/** Sink recording every (peer, addrs) offer, in order. The peer arrives as the record spelled it. */
 		const makeSink = () => {
 			const offers: Array<{ peer: string, addrs: string[] }> = [];
-			return { offers, sink: (pid: PeerId, addrs: string[]) => { offers.push({ peer: pid.toString(), addrs }); } };
+			return { offers, sink: (pidStr: string, addrs: string[]) => { offers.push({ peer: pidStr, addrs }); } };
 		};
 
 		it('offers each addressed peer and skips the addressless ones', async () => {
@@ -754,16 +810,6 @@ describe('peer-address-book', () => {
 			expect(offers.map(o => o.peer)).to.deep.equal([other.toString()]);
 		});
 
-		it('logs and skips an unparseable peer id without throwing', () => {
-			const { offers, sink } = makeSink();
-			const { log, lines } = makeLog();
-
-			expect(() => mergeRecordPeerAddresses({ 'not-a-peer-id': { multiaddrs: [ADDR] } }, sink, log)).to.not.throw();
-
-			expect(offers).to.have.length(0);
-			expect(lines.filter(l => l.startsWith('WARN: record carried an unparseable peer id'))).to.have.length(1);
-		});
-
 		it('tolerates a missing peer map and a missing multiaddrs field', () => {
 			const { offers, sink } = makeSink();
 			const { log } = makeLog();
@@ -790,8 +836,11 @@ describe('peer-address-book', () => {
 		});
 
 		it('counts candidates, not successes, so unparseable ids cannot spend the budget', () => {
-			// A record of nothing but garbage ids: the cap must stop the traversal anyway, rather
-			// than parsing (and logging) every entry an attacker chose to send.
+			// A record of nothing but garbage ids. The traversal does not judge an id any more — the
+			// sink decodes it, and rejects every one of these — so the cap has to bite on the
+			// entries HANDED OVER rather than on how many turned out to be peers. That is what
+			// separates this from the cap test above: re-introducing a decode into the traversal
+			// would send these offers to 0 and leave that test still passing.
 			const peers = Object.fromEntries(
 				Array.from({ length: MAX_LEARNED_PEERS_PER_RECORD + 20 }, (_, i) => [`garbage-${i}`, { multiaddrs: [ADDR] }])
 			);
@@ -800,9 +849,9 @@ describe('peer-address-book', () => {
 
 			mergeRecordPeerAddresses(peers, sink, log);
 
-			expect(offers).to.have.length(0);
-			expect(lines.filter(l => l.startsWith('WARN: record carried an unparseable peer id')))
+			expect(offers, 'an attacker must not buy one offer per entry it chose to send')
 				.to.have.length(MAX_LEARNED_PEERS_PER_RECORD);
+			expect(lines.some(l => l.includes('peer-address-book:record-capped')), 'truncation must be visible').to.equal(true);
 		});
 	});
 });

@@ -197,7 +197,7 @@ describe('peer-address-book:merge is visible from both ingress paths under one D
 			what: 'outbound (Libp2pKeyPeerNetwork.recordPeerAddresses, from ClusterClient/RepoClient)',
 			namespace: 'optimystic:db-p2p:libp2p-key-network',
 			trigger: async (n, other) => {
-				n.keyNetwork.recordPeerAddresses(other, [ADDR]);
+				n.keyNetwork.recordPeerAddresses(other.toString(), [ADDR]);
 			}
 		}
 	];
@@ -220,10 +220,11 @@ describe('peer-address-book:merge is visible from both ingress paths under one D
 		});
 	}
 
-	// The merge line is not the only address-book line the inbound path produces:
-	// `mergeRecordPeerAddresses` reports unparseable ids and the per-record cap through the sink
-	// `ClusterService` hands it. Those used to go to `this.log.error`, i.e. libp2p's
-	// `db-p2p:cluster:error` namespace — same tag family, different tree, same invisibility.
+	// The merge line is not the only address-book line the inbound path produces: the per-record cap
+	// comes from `mergeRecordPeerAddresses`, and an id the sink cannot decode is reported by
+	// `mergePeerAddresses` behind it. Both reach the sink `ClusterService` hands over, and both used
+	// to go to `this.log.error`, i.e. libp2p's `db-p2p:cluster:error` namespace — same tag family,
+	// different tree, same invisibility.
 	it('inbound record-traversal warnings log under optimystic:db-p2p:peer-address-book too', async () => {
 		node = await spawnNode();
 
@@ -234,7 +235,7 @@ describe('peer-address-book:merge is visible from both ingress paths under one D
 			});
 		});
 
-		const warnLine = captured.find(args => hasTag([args], 'record carried an unparseable peer id'));
+		const warnLine = captured.find(args => hasTag([args], 'unparseable peer id offered for address learning'));
 		expect(warnLine, 'an unparseable id in record.peers must be reported').to.not.equal(undefined);
 		expect(formatCaptured(warnLine!)).to.include('optimystic:db-p2p:peer-address-book');
 	});

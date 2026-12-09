@@ -222,8 +222,8 @@ function makeSelfAwareRedirectNetwork(self: PeerId, redirectPeers: PeerId[], ter
 			dialed.push(peerId.toString());
 			return streamReplaying(await encodeJson(payload)) as unknown;
 		},
-		recordPeerAddresses(peerId: CorePeerId) {
-			taught.push(peerId.toString());
+		recordPeerAddresses(peerIdStr: string) {
+			taught.push(peerIdStr);
 		},
 		recordCoordinator(_key: Uint8Array, peerId: PeerId) {
 			hinted.push(peerId.toString());
