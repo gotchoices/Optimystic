@@ -3,6 +3,7 @@ import { expect } from 'chai';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { generateKeyPair } from '@libp2p/crypto/keys';
 import { multiaddr } from '@multiformats/multiaddr';
+import { toString as u8ToString } from 'uint8arrays/to-string';
 import type { PeerId, Libp2p, Connection, PendingDial } from '@libp2p/interface';
 import type { SerializedTable } from 'p2p-fret';
 import { hashKey, hashPeerId, lexLess, minDistance } from 'p2p-fret';
@@ -1831,9 +1832,9 @@ describe('Libp2pKeyPeerNetwork', () => {
 		/** Run `findCluster` while capturing this class's debug output. No protocolPrefix: the
 		 *  membership filter is a no-op here, so the cohort member is retained on address grounds
 		 *  alone and nothing else can explain a missing entry. */
-		async function findClusterWithLog(libp2p: Libp2p): Promise<{ cluster: Record<string, { multiaddrs: string[] }>, captured: unknown[][] }> {
+		async function findClusterWithLog(libp2p: Libp2p): Promise<{ cluster: Record<string, { multiaddrs: string[]; publicKey: string }>, captured: unknown[][] }> {
 			const network = new Libp2pKeyPeerNetwork(libp2p, 2, undefined, unreachedBootstrap());
-			let cluster: Record<string, { multiaddrs: string[] }> = {};
+			let cluster: Record<string, { multiaddrs: string[]; publicKey: string }> = {};
 			const captured = await captureLog('libp2p-key-network', async () => {
 				cluster = await network.findCluster(KEY);
 			});
@@ -1864,6 +1865,30 @@ describe('Libp2pKeyPeerNetwork', () => {
 				'an inbound connection\'s ephemeral source port is not an address anyone else can dial').to.deep.equal([]);
 			expect(hasTag(captured, 'findCluster:addressless-members'),
 				'the diagnostic must fire — silencing it is what let this run unnoticed for 1,383 of 1,389 lookups').to.equal(true);
+			expect(reportedAddressless(captured, 1)).to.equal(true);
+		});
+
+		/**
+		 * `findCluster` reads a member's published `publicKey` off the peerStore record it already
+		 * read (`PeerStoreRecord.id`, the identity that record was keyed by), and keeps a fallback
+		 * decode for the one member absent from those records: one the peerStore holds nothing for.
+		 * That arm is what `ClusterRepo.verifySignature` needs to keep working, so it is pinned
+		 * here — the cheap path is exercised by every other case in this file.
+		 */
+		it('publishes the right publicKey for a member the peerStore holds no record for', async () => {
+			const member = await makePeerId();
+			const notFound = (): never => { throw Object.assign(new Error('not found'), { name: 'NotFoundError' }); };
+			const libp2p = createMockLibp2p(selfPeerId, {
+				connections: [],
+				fret: fretWithCohort([member]),
+				peerStore: { all: async () => [], get: async () => notFound() } as any
+			});
+
+			const { cluster, captured } = await findClusterWithLog(libp2p);
+			expect(cluster[member.toString()]!.publicKey,
+				'the key a cohort sibling verifies the member\'s signature with').to.equal(
+					u8ToString(member.publicKey!.raw, 'base64url'));
+			expect(cluster[member.toString()]!.multiaddrs, 'nothing is known about where it listens').to.deep.equal([]);
 			expect(reportedAddressless(captured, 1)).to.equal(true);
 		});
 

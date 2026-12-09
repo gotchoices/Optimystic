@@ -1364,7 +1364,8 @@ export class Libp2pKeyPeerNetwork implements IKeyNetwork, IPeerNetwork {
 				continue
 			}
 			const connected = connectedByPeer[idStr] ?? []
-			const advertised = records[idStr]?.addrs ?? []
+			const member = records[idStr]
+			const advertised = member?.addrs ?? []
 			// The union rule — connected-first, de-duplicated — lives in `unionPublishableAddrs`
 			// so a cluster record and a redirect payload cannot describe the same peer differently.
 			// The sync form is used here (rather than `publishableAddrsForPeer`) because both halves
@@ -1372,8 +1373,12 @@ export class Libp2pKeyPeerNetwork implements IKeyNetwork, IPeerNetwork {
 			// once, and on the membership-scoped path they are the records the protocols came from.
 			// Both halves arrive as `Multiaddr`, so nothing is re-parsed to get here.
 			const publishable = unionPublishableAddrs(connected, advertised)
-			const remotePeerId = peerIdFromString(idStr)
-			const raw = remotePeerId.publicKey?.raw ?? new Uint8Array()
+			// The member's key comes off the record we just read: a peer id names its own public
+			// key, and `PeerStoreRecord.id` is that id already decoded. The fallback decode is for
+			// a cohort member the peerStore holds no record for — the same member reported as
+			// `findCluster:addressless-members` below, rare by construction since a member with no
+			// record has no advertised address either.
+			const raw = (member?.id ?? peerIdFromString(idStr)).publicKey?.raw ?? new Uint8Array()
 			// Note: `publishable` may be empty for a cohort member we have neither a
 			// live connection to nor a peerStore entry for. The dial will then
 			// surface as `code=none msg="no valid addresses"` and the caller's

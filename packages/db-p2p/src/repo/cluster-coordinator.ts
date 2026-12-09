@@ -466,6 +466,15 @@ export class ClusterCoordinator {
 	 * One request to a remote member. Decided records the member is still owed ride ahead of `record`
 	 * ({@link takeOwedRecords}) when its client can carry them, and come back through
 	 * {@link returnCarried} whether the request succeeded or not.
+	 *
+	 * NOTE: the `peerIdFromString` below is one base-x decode per member per request — measured at
+	 * 8 per commit across three loopback nodes, against 114 for the whole commit before the two
+	 * tickets that removed the repeated decodes in `peer-address-book.ts` and `findCluster`. It is
+	 * at a libp2p boundary (the client it builds is about to dial), so it is not waste, and at that
+	 * share it is below the noise floor of the profile those tickets were measured against. If an
+	 * on-device profile ever attributes real time to it, keep each cohort member's decoded id
+	 * beside the per-member state this class already holds (`carryCapablePeers` and the owed-record
+	 * maps) and evict it with them.
 	 */
 	private async requestMember(peerIdStr: string, record: ClusterRecord): Promise<ClusterRecord> {
 		const client = this.createClusterClient(peerIdFromString(peerIdStr));

@@ -62,6 +62,14 @@ export const PEER_RECORD_MAX_ENTRIES = 1024;
  * `../peer-address-book.ts` for the arrived-parsed / arrived-from-the-wire rule this follows.
  */
 export interface PeerStoreRecord {
+	/**
+	 * The decoded identity this record was read by — NOT read out of the peer store. A peer id is
+	 * immutable and names its own public key, so it is the one field here that cannot go stale;
+	 * the cache's invalidation exists for the mutable two below it. Carried so a consumer that
+	 * needs the key (`findCluster` filling `ClusterPeers.publicKey`) does not decode the id again
+	 * for a record it has already read.
+	 */
+	readonly id: PeerId;
 	readonly protocols: readonly string[];
 	readonly addrs: readonly Multiaddr[];
 }
@@ -96,6 +104,9 @@ export async function readPeerStoreRecord(host: PeerRecordHost, peerId: PeerId):
 	try {
 		const peer = await store.get(peerId);
 		return {
+			// The argument, not `peer.id`: it is the id the caller keyed its map on, so it cannot
+			// disagree with that key, and several test doubles return a record with no `id` at all.
+			id: peerId,
 			protocols: peer?.protocols ?? [],
 			addrs: (peer?.addresses ?? []).map(a => a.multiaddr)
 		};
