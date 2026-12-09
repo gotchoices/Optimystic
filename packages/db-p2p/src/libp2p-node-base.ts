@@ -751,8 +751,9 @@ export type NodeOptions = ClusterPolicyOptions & {
 	 *
 	 * The three limits below are counts, not deadlines: no round trip derives them, so each is passed
 	 * on only when set, leaving libp2p's own default otherwise — except `maxConnections`, which
-	 * defaults to {@link DEFAULT_MAX_CONNECTIONS} (16) rather than libp2p's 300. Each must be a whole
-	 * number at or above 1 or node construction throws ({@link assertConnectionCount}).
+	 * defaults to {@link DEFAULT_MAX_CONNECTIONS} (16) rather than libp2p's own (300 on Node, 100 in
+	 * a browser build). Each must be a whole number at or above 1 or node construction throws
+	 * ({@link assertConnectionCount}).
 	 *
 	 * - `maxConnections` — connections this node holds before libp2p refuses further inbound ones.
 	 *   A relay, bootstrap node or coordinator many machines reach at once has to raise it; see
@@ -763,7 +764,7 @@ export type NodeOptions = ClusterPolicyOptions & {
 	 * - `maxIncomingPendingConnections` — inbound connections that may be mid-upgrade at once
 	 *   (libp2p's default 10). The same burst of reconnections is what exhausts it.
 	 *
-	 * Unset, each is derived from the declared round trip and floors at libp2p's own default:
+	 * Unset, each deadline is derived from the declared round trip and floors at libp2p's own default:
 	 * `dialTimeout` is `LinkDeadlines.libp2pDialTimeoutMs` (10s, or ten round trips),
 	 * `inboundUpgradeTimeout` is `LinkDeadlines.inboundUpgradeTimeoutMs` (10s, or five round trips), and
 	 * `addressDialTimeout` is `LinkDeadlines.addressDialTimeoutMs` (6s, or ten round trips). The two
@@ -1643,8 +1644,16 @@ export async function createLibp2pNodeBase(
 			// ignored under the former `libp2pOptions as any` (removed with this change). This libp2p
 			// version has no such keys — auto-dial is now default connection-manager behavior with no
 			// direct replacement — so they are dropped rather than re-cast. See review handoff.
+
 			// A count, not a deadline: no link round trip derives it. See `DEFAULT_MAX_CONNECTIONS`
-			// for why the default is far under libp2p's 300, and who has to raise it.
+			// for why the default is far under libp2p's own (300 on Node, 100 in a browser build),
+			// and who has to raise it.
+			// NOTE: the inbound side is not the only pressure on this count — a node also holds a
+			// connection per cohort member it is talking to, and `clusterSize` defaults to 10 against
+			// this 16. A deployment that raises `clusterSize` much above it will see libp2p prune and
+			// refuse cohort connections rather than report a misconfiguration; raise `maxConnections`
+			// alongside `clusterSize`. Coupling the two automatically needs a measured figure for what
+			// else a node holds (relay, bootstrap, FRET probes), which no deployment has reported yet.
 			maxConnections: options.connectionManager?.maxConnections ?? DEFAULT_MAX_CONNECTIONS,
 			// Passed on only when set: unlike the deadlines there is no value of ours to prefer, so an
 			// absent one must reach libp2p as absent and keep libp2p's own default.

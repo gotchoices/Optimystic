@@ -17,9 +17,10 @@ export type Libp2pConnectionLimits = Pick<
 
 /**
  * Connections a node keeps before libp2p starts refusing inbound ones, when
- * `NodeOptions.connectionManager.maxConnections` is unset. Far under libp2p's own default of 300,
- * because the common node here is a leaf machine — often a phone — that talks to its cohort and a
- * relay and nothing else, and every connection it holds costs it memory and keep-alive traffic.
+ * `NodeOptions.connectionManager.maxConnections` is unset. Far under libp2p's own default (300 on
+ * Node, 100 in a browser build), because the common node here is a leaf machine — often a phone —
+ * that talks to its cohort and a relay and nothing else, and every connection it holds costs it
+ * memory and keep-alive traffic.
  *
  * A node many machines reach at once — a relay, a bootstrap node, a cluster coordinator — must
  * raise it: past this count libp2p refuses the inbound connection outright
@@ -28,20 +29,25 @@ export type Libp2pConnectionLimits = Pick<
  */
 export const DEFAULT_MAX_CONNECTIONS = 16;
 
+/** The {@link Libp2pConnectionLimits} fields that are counts rather than deadlines. */
+export type ConnectionCountField = 'maxConnections' | 'inboundConnectionThreshold' | 'maxIncomingPendingConnections';
+
 /**
  * libp2p checks `maxConnections` itself and refuses anything below 1, but its check is a `<`
  * comparison, which `NaN` passes — and a `NaN` limit then fails every "do we have room?"
  * comparison too, so the node silently refuses every inbound connection for its whole life. A host
  * assembling these from configuration reaches `NaN` through `Number(…)` of anything that is not a
  * number, so each count is checked here instead of relying on libp2p's. The same argument covers
- * the two admission counts, which libp2p does not check at all: at 0 each refuses every inbound
- * connection, and a fraction is meaningless for a count of connections.
+ * the two admission counts, which libp2p does not check at all: `maxIncomingPendingConnections` at
+ * 0 refuses every inbound connection (its check is an equality against the pending count, which
+ * starts at 0), and `inboundConnectionThreshold` — a per-second rate, libp2p's rate limiter spending
+ * one point per inbound connection — refuses every one below 1.
  */
-export function assertConnectionCount(field: string, declared: number | undefined): void {
+export function assertConnectionCount(field: ConnectionCountField, declared: number | undefined): void {
 	if (declared === undefined) {
 		return;
 	}
 	if (!Number.isInteger(declared) || declared < 1) {
-		throw new RangeError(`connectionManager.${field} must be a whole number of connections at or above 1, got ${declared}`);
+		throw new RangeError(`connectionManager.${field} must be a whole number at or above 1, got ${declared}`);
 	}
 }
