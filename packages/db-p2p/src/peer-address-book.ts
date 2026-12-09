@@ -19,10 +19,12 @@
  *   it. That validation is the trust boundary this module documents, not an optimization: it is the
  *   one parse that must stay.
  *
- * An address becomes a string again at exactly one place: the wire. `findCluster` fills
- * `ClusterPeers.multiaddrs`, and the three redirect resolvers fill a redirect payload's `addrs`,
- * with `toString()` — memoized per instance by `@multiformats/multiaddr`, so the text an address
- * was built from costs nothing to get back.
+ * An address becomes **wire text** only where it goes on the wire: `findCluster` filling
+ * `ClusterPeers.multiaddrs` (its own entry included, via `getSelfMultiaddrs`), and the three
+ * redirect resolvers filling a redirect payload's `addrs`. Each calls `toString()`, which
+ * `@multiformats/multiaddr` memoizes per instance, so the text an address was built from costs
+ * nothing to get back — which is also why {@link unionPublishableAddrs} may key on that text to
+ * de-duplicate without that counting as a second representation.
  */
 
 import type { PeerId } from '@libp2p/interface'
@@ -179,6 +181,16 @@ export function publishableConnectionAddr(conn: DirectionalConnection): Multiadd
  * De-duplication is by `toString()`, which `@multiformats/multiaddr` memoizes per instance, so two
  * instances of one address collapse without a parse and each address's text is computed once — the
  * same call the producer makes when it puts the address on the wire.
+ *
+ * NOTE: this no longer rejects the root multiaddr `/` — syntactically an address, zero bytes,
+ * addresses nothing — which it did while it validated the advertised half, and
+ * {@link publishableConnectionAddr} no longer rejects it either. Every source that feeds either
+ * half already drops it: libp2p's `identify` filters empty multiaddrs out of both `listenAddrs` and
+ * a signed peer record (`isEmptyMultiaddr` in `dist/src/utils.js`, read from `@libp2p/identify` as
+ * vendored under `packages/db-p2p/node_modules`), and {@link parseCarriableMultiaddrs} rejects one
+ * arriving from the wire. So the worst case is a wasted slot in a record WE publish, which the
+ * recipient's own validator rejects on arrival rather than merging. Revisit if a peerStore address
+ * source turns up that does not filter empty addresses.
  *
  * Split out from {@link publishableAddrsForPeer} for the one caller that has already read the
  * peerStore for other reasons (`findCluster`'s membership-scoped path reads protocols and addresses

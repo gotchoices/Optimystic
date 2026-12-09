@@ -3,6 +3,7 @@ import { expect } from 'chai';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { generateKeyPair } from '@libp2p/crypto/keys';
 import type { Libp2p, PeerId } from '@libp2p/interface';
+import { multiaddr } from '@multiformats/multiaddr';
 import type { IKeyNetwork, IRepo } from '@optimystic/db-core';
 import { DEFAULT_CLUSTER_SIZE, Libp2pKeyPeerNetwork } from '@optimystic/db-p2p';
 import { CollectionFactory } from '../src/optimystic-adapter/collection-factory.js';
@@ -33,7 +34,10 @@ function createMockLibp2p(selfId: PeerId, cohort: string[], protocolsByPeer: Rec
 		peerStore: {
 			get: async (pid: PeerId) => ({
 				protocols: protocolsByPeer[pid.toString()] ?? [],
-				addresses: [{ multiaddr: { toString: () => '/ip4/127.0.0.1/tcp/4001' } }]
+				// A real `Multiaddr`, not a `{ toString }` literal: `findCluster` classifies each
+				// member's addresses by their COMPONENTS (`classifySelfDialability`), which only the
+				// parsed form can answer, and this stub reaches it through `readPeerStoreRecord`.
+				addresses: [{ multiaddr: multiaddr('/ip4/127.0.0.1/tcp/4001') }]
 			})
 		},
 		services: {

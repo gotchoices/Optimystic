@@ -1378,8 +1378,9 @@ export class Libp2pKeyPeerNetwork implements IKeyNetwork, IPeerNetwork {
 			const dialability = classifySelfDialability(publishable, selfId)
 			if (dialability === 'none') addressless.push(idStr.substring(0, 12))
 			else if (dialability === 'self-relay-only') selfRelayOnly.push(idStr.substring(0, 12))
-			// The wire boundary: `ClusterPeers.multiaddrs` is text, and this is the one place on
-			// this path that produces it (see peer-address-book.ts's module header).
+			// The wire boundary: `ClusterPeers.multiaddrs` is text, and this is where a learned
+			// address becomes it — `getSelfMultiaddrs` above does the same for our own entry, and
+			// nothing between here and there is text (see peer-address-book.ts's module header).
 			peers[idStr] = { multiaddrs: publishable.map(a => a.toString()), publicKey: u8ToString(raw, 'base64url') }
 		}
 
