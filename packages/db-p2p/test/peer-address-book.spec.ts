@@ -835,7 +835,7 @@ describe('peer-address-book', () => {
 			expect(lines.some(l => l.includes('peer-address-book:record-capped')), 'truncation must be visible').to.equal(true);
 		});
 
-		it('counts candidates, not successes, so unparseable ids cannot spend the budget', () => {
+		it('hands unreadable ids to the sink undecoded, and still caps the record at the same budget', () => {
 			// A record of nothing but garbage ids. The traversal does not judge an id any more — the
 			// sink decodes it, and rejects every one of these — so the cap has to bite on the
 			// entries HANDED OVER rather than on how many turned out to be peers. That is what

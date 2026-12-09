@@ -98,6 +98,11 @@ export function createArrivalPushSend(deps: ArrivalPushSendDeps): ArrivalPushDri
 		// bounded by provider arrivals × capacityBudget). If that shows up as abuse, require the hint's peer to
 		// equal the participant that signed the registration.
 		if (target.addr !== undefined) {
+			// NOTE: accepted tradeoff — this is the one `mergePeerAddresses` caller that already holds a
+			// decoded `PeerId`, so passing text has the merge decode it again on a dispatch. Keeping the
+			// seam at `PeerId` (or passing a `() => PeerId` thunk) was weighed and declined: it would
+			// put a decode back on the record path's ~40 skipped offers per commit to save one here, on
+			// a path that is about to dial. Revisit only if a bulk caller holding decoded ids appears.
 			mergePeerAddresses(node, target.peerId.toString(), [target.addr], log);
 		}
 		try {

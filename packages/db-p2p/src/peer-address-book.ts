@@ -31,9 +31,10 @@
  * the code in between wants a map key and a log prefix, and both of those ARE the text. So
  * {@link mergePeerAddresses} takes the identity as a string and calls `peerIdFromString` only on an
  * offer it is about to write — an offer the memo skips, an addressless one, a self offer and a host
- * with no peer store all cost no decode at all. That decode is not free: of the 114 `peerIdFromString`
- * calls one steady-state commit spent, 40 were this ingress decoding ids whose offers were then
- * skipped (gotchoices/Optimystic#70). Note the deliberate asymmetry with the addresses beside it:
+ * with no peer store all cost no decode at all. That decode is not free: of the ~115
+ * `peerIdFromString` calls one steady-state commit spent, 40 were this ingress decoding ids whose
+ * offers were then skipped (gotchoices/Optimystic#70) — that 40 reproduced exactly on every run,
+ * while the total varied by a few. Note the deliberate asymmetry with the addresses beside it:
  * an address arrives parsed and is carried parsed, while an identity arrives as text and is carried
  * as text. Both say the same thing — convert at the boundary that needs the other form, and nowhere
  * else.
@@ -576,11 +577,17 @@ function offeredSetKey(addrs: readonly string[]): string {
 	return JSON.stringify([...addrs].sort())
 }
 
-/** Forget this peer's memo entry, but only while it is still the offer we made. */
-function forgetOffer(offers: LruMap<string, MergedOffer>, peerKey: string, key: string): void {
+/**
+ * Forget this peer's memo entry, but only while it is still the offer we made.
+ *
+ * `offeredKey` rather than a canonical one, like every function here that addresses the memo: the
+ * memo is keyed by the spelling the CALLER offered, so that a skip can answer above the decode
+ * (see {@link mergePeerAddresses}'s two keys).
+ */
+function forgetOffer(offers: LruMap<string, MergedOffer>, offeredKey: string, key: string): void {
 	// `peek`, and only our own entry: a later offer may already have recorded a different set,
 	// which this failure says nothing about.
-	if (offers.peek(peerKey)?.key === key) offers.delete(peerKey)
+	if (offers.peek(offeredKey)?.key === key) offers.delete(offeredKey)
 }
 
 /**
@@ -651,15 +658,18 @@ function everyOfferedIsStored(offered: readonly Multiaddr[], stored: readonly St
  * embedder's `addressFilter`. Without a bound the repair would fire on every offer and never
  * succeed — two extra peer-store writes per offer, which a crafted record could buy. So the window
  * rides on the memo entry, the thing that already bounds this.
+ *
+ * `offeredKey` for the reason {@link forgetOffer} takes one: this addresses the memo, never the
+ * peer store.
  */
-function claimRepairWindow(offers: LruMap<string, MergedOffer>, peerKey: string, key: string, now: () => number): boolean {
+function claimRepairWindow(offers: LruMap<string, MergedOffer>, offeredKey: string, key: string, now: () => number): boolean {
 	// `peek`, and only our own entry: a later offer of a different set has replaced ours, and this
 	// merge's result says nothing about the set the memo is suppressing now.
-	const entry = offers.peek(peerKey)
+	const entry = offers.peek(offeredKey)
 	if (entry === undefined || entry.key !== key) return false
 	const at = now()
 	if (entry.repairedAt !== undefined && at - entry.repairedAt < MERGED_ADDRS_TTL_MS) return false
-	offers.set(peerKey, { ...entry, repairedAt: at })
+	offers.set(offeredKey, { ...entry, repairedAt: at })
 	return true
 }
 
@@ -847,6 +857,16 @@ export function mergePeerAddresses(
 	// skipping the decode on a redundant offer is the whole of this function's shape. `peerKey`
 	// below is the CANONICAL `PeerId.toString()`, and is the only spelling the repair path may
 	// compare against the `/p2p/<id>` text inside a stored address.
+	//
+	// NOTE: keying the memo by the offered spelling makes its skip depend on an invariant held
+	// OUTSIDE this file — that every producer writes `PeerId.toString()`. One peer named in two
+	// accepted spellings (base58btc and the CIDv1 libp2p-key form) takes two memo slots and merges
+	// twice. Harmless today: `findCluster` writes a record's keys canonically and both redirect
+	// sites canonicalize a target they have already decoded, and the amplification ceiling is
+	// MAX_LEARNED_PEERS_PER_RECORD either way, since varying the offered ADDRESSES already misses
+	// the memo. Revisit if a producer ever puts a non-canonical spelling on the wire — then key the
+	// memo on `peerKey` and accept a decode per skipped offer, which is the whole cost this shape
+	// exists to avoid.
 	const offeredKey = peerIdStr
 	const memo = memoizableOffer(addrs)
 		? { offers: offersFor(host), key: offeredSetKey(addrs) }
