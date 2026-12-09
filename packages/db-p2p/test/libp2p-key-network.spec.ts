@@ -1820,6 +1820,14 @@ describe('Libp2pKeyPeerNetwork', () => {
 			exportTable: () => undefined
 		});
 
+		/** peerStore stub that holds NO record for anyone, reported libp2p's way (a thrown
+		 *  `NotFoundError`). Distinct from `peerStoreWith({})` below, which answers with a record
+		 *  carrying an empty address list: that peer is still present in `findCluster`'s records. */
+		const peerStoreWithNothing = (): any => ({
+			all: async () => [],
+			get: async (): Promise<never> => { throw Object.assign(new Error('not found'), { name: 'NotFoundError' }); }
+		});
+
 		/** peerStore stub holding `entries` (peer id → address strings); everyone else is empty. */
 		const peerStoreWith = (entries: Record<string, string[]>): any => ({
 			all: async () => [],
@@ -1873,15 +1881,14 @@ describe('Libp2pKeyPeerNetwork', () => {
 		 * read (`PeerStoreRecord.id`, the identity that record was keyed by), and keeps a fallback
 		 * decode for the one member absent from those records: one the peerStore holds nothing for.
 		 * That arm is what `ClusterRepo.verifySignature` needs to keep working, so it is pinned
-		 * here — the cheap path is exercised by every other case in this file.
+		 * here; the record-carried path it falls back from is pinned on the inbound-only case below.
 		 */
 		it('publishes the right publicKey for a member the peerStore holds no record for', async () => {
 			const member = await makePeerId();
-			const notFound = (): never => { throw Object.assign(new Error('not found'), { name: 'NotFoundError' }); };
 			const libp2p = createMockLibp2p(selfPeerId, {
 				connections: [],
 				fret: fretWithCohort([member]),
-				peerStore: { all: async () => [], get: async () => notFound() } as any
+				peerStore: peerStoreWithNothing()
 			});
 
 			const { cluster, captured } = await findClusterWithLog(libp2p);
@@ -1906,6 +1913,10 @@ describe('Libp2pKeyPeerNetwork', () => {
 
 			const { cluster, captured } = await findClusterWithLog(libp2p);
 			expect(cluster[member.toString()]!.multiaddrs).to.deep.equal([circuitAddr]);
+			// The member HAS a peerStore record here, so the published key is read off that record's
+			// `PeerStoreRecord.id` rather than decoded from `idStr` — the cheap path. A record carrying
+			// the wrong identity would publish a key no cohort sibling can bind to the member's id.
+			expect(cluster[member.toString()]!.publicKey).to.equal(u8ToString(member.publicKey!.raw, 'base64url'));
 			expect(hasTag(captured, 'findCluster:addressless-members'), 'nothing is addressless here').to.equal(false);
 			expect(reportedAddressless(captured, 0)).to.equal(true);
 		});

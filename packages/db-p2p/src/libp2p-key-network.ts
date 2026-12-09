@@ -1375,9 +1375,9 @@ export class Libp2pKeyPeerNetwork implements IKeyNetwork, IPeerNetwork {
 			const publishable = unionPublishableAddrs(connected, advertised)
 			// The member's key comes off the record we just read: a peer id names its own public
 			// key, and `PeerStoreRecord.id` is that id already decoded. The fallback decode is for
-			// a cohort member the peerStore holds no record for — the same member reported as
-			// `findCluster:addressless-members` below, rare by construction since a member with no
-			// record has no advertised address either.
+			// a cohort member the peerStore holds no record for — normally the same member reported
+			// as `findCluster:addressless-members` below, since a member with no record has no
+			// advertised address either, and rare by construction for that reason.
 			const raw = (member?.id ?? peerIdFromString(idStr)).publicKey?.raw ?? new Uint8Array()
 			// Note: `publishable` may be empty for a cohort member we have neither a
 			// live connection to nor a peerStore entry for. The dial will then
