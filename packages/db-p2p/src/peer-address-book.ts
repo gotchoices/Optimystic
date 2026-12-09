@@ -660,8 +660,16 @@ function canRestampAddresses(host: PeerAddressBookHost): boolean {
  * address it writes with the `observed` it finds for those same address *bytes* in the raw stored
  * protobuf — which still holds an already-expired entry carrying its original stamp. So re-writing
  * an address the store has aged out re-writes the very stamp that hides it, by `merge` or by `patch`
- * alike, and the address is unreadable for good; nor does the entry get cleaned up, since `touch`
- * keeps expired addresses and a record whose addresses keep being re-offered never ages out.
+ * alike, and the address stays unreadable; nor does the entry get cleaned up on its own, since
+ * `touch` keeps expired addresses and a record whose addresses keep being re-offered never ages out.
+ *
+ * The complement of that is what gives this primitive its shape: `toPeerPB` rebuilds the record from
+ * the addresses `pbToPeer` *reported*, which have had every lapsed entry filtered out already — so
+ * any write that does not name a lapsed address drops it from storage, leaving no stamp for a later
+ * write of that address to inherit. One rule, both halves: a lapsed address survives in storage only
+ * until the next write that does not name it, and the one write that cannot restore it is a write
+ * that does. Hence remove first and rewrite second, below — and hence, too, a peer that lapsed while
+ * away needs nothing from us when it reconnects (see {@link refreshStoredAddresses}).
  * `tickets/blocked/libp2p-cannot-restore-an-address-it-aged-out.md` carries the upstream report and
  * says how to retire this when a fix ships.
  *
@@ -919,16 +927,22 @@ export const CONNECTED_ADDRS_REFRESH_INTERVAL_MS = 20 * 60_000
  * Re-stamp every address the peer store holds for `peerId`, so none of them ages out while we are
  * still connected to the peer. Answers whether it rewrote anything.
  *
- * This is prevention, not repair, and it is the only remedy available for the addresses it covers.
- * {@link restoreAgedOutAddresses} can bring back an address some other node keeps telling us about,
- * because the offer that fails to land is itself the detection. Nothing tells us a *reservation
- * client's* circuit address: the client dialed us, so the connection is inbound and its `remoteAddr`
- * is the far side's ephemeral source socket rather than anything publishable; we are the node others
- * learn that address *from*, so no cluster record or redirect payload carries it back to us; and a
- * reconnect does not refresh it either, since identify writes the same unchanged bytes (whose stamp
- * `toPeerPB` then preserves) and `consumePeerRecord` rejects a signed record whose `seqNumber` has
- * not advanced. Once the stored stamp lapses, only the raw protobuf still holds the address text and
- * no public API reads that — so the stamp has to be refreshed *before* it lapses.
+ * This is prevention, not repair, and for the addresses it covers it is the only remedy available
+ * while the connection lives. {@link restoreAgedOutAddresses} can bring back an address some other
+ * node keeps telling us about, because the offer that fails to land is itself the detection. Nothing
+ * tells us a *reservation client's* circuit address: the client dialed us, so the connection is
+ * inbound and its `remoteAddr` is the far side's ephemeral source socket rather than anything
+ * publishable; and we are the node others learn that address *from*, so no cluster record or
+ * redirect payload carries it back to us. So for as long as that one connection lasts — for a phone
+ * parked on a relay, hours — every write touching the address is a re-offer of the same bytes, whose
+ * stamp `toPeerPB` preserves, and once the stored stamp lapses only the raw protobuf still holds the
+ * address text and no public API reads that. Hence refreshing the stamp *before* it lapses.
+ *
+ * A reconnect does end the lapse, which is why this pass covers a connection's life and no more:
+ * libp2p's own `Connection.recordProtocol` merges a protocol on the first stream negotiated over the
+ * new connection, and a write naming no address drops the lapsed entry from storage (see
+ * {@link restampStoredAddresses}), so identify's `patch` behind it finds no stamp to inherit and
+ * writes the address stamped afresh. Pinned in `test/a-relearned-address-comes-back.spec.ts`.
  *
  * An open connection is no exemption: 12.0.35's `markConnected` keeps a *record* from being deleted,
  * while the `observed` filter in `pbToPeer` is per address and has no connection arm.
@@ -989,10 +1003,17 @@ export async function refreshStoredAddresses(host: PeerAddressBookHost, peerId: 
 	// `undefined` is "cannot tell" (see {@link storedAddressesOf}), and an empty list is a record
 	// holding nothing. Neither has an address to re-stamp.
 	//
-	// A CONNECTED peer reading addressless is the third site of this root cause and is NOT closed
-	// here: its record may still hold expired bytes that keep the peer permanently unrestorable,
-	// which needs eviction plus a way to get the address written again. See
-	// `tickets/fix/2.2-bug-a-returning-peers-address-is-never-usable-again.md`.
+	// NOTE: a CONNECTED peer reading addressless means this pass has already failed to prevent a
+	// lapse — an embedder lowered `maxAddressAge` below {@link CONNECTED_ADDRS_REFRESH_INTERVAL_MS},
+	// or a run of ticks had all their writes rejected. Nothing is done here about the expired bytes
+	// that record may still hold, because evicting them would not restore the address either:
+	// restoration needs a *write* of it, and for a reservation client's circuit address there is none
+	// until the client reconnects — which brings it back unaided, by the eviction rule documented on
+	// {@link restampStoredAddresses}.
+	// The one thing eviction would additionally buy is that a repeat identify-PUSH over the still-open
+	// connection could land: `Connection.recordedProtocols` memoises per connection, so a second push
+	// negotiates nothing and merges nothing, and its `patch` inherits the stale stamp. If that ever
+	// matters, `patch(peerId, { addresses: [] })` here is the eviction.
 	if (live === undefined || live.length === 0) return false
 	try {
 		await restampStoredAddresses(host, peerId, [], live)

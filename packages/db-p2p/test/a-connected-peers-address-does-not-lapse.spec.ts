@@ -8,7 +8,9 @@
  * back. That spec covers the addresses some other node keeps telling us about, where the offer that
  * fails to land is itself the detection and a repair can follow it. This one covers the addresses
  * nobody will ever tell us again — a relay's own reservation client, learned once from that client's
- * `identify` — where the only remedy is to re-stamp the address BEFORE it lapses.
+ * `identify` — where the only remedy *while the connection lives* is to re-stamp the address BEFORE
+ * it lapses. A reconnect does restore such an address, for the reason the sibling spec also pins,
+ * but a phone parked on a relay holds one connection for hours.
  *
  * So what is asserted here is prevention: an address that would be unreadable by now is still
  * readable because the refresh ran between its first stamp and that stamp's expiry, and the rest of

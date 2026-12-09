@@ -13,7 +13,18 @@
  * 3.5.4 requires; `tickets/blocked/libp2p-cannot-restore-an-address-it-aged-out.md` carries the
  * upstream report.
  *
- * Both halves are deliberately assertions about libp2p rather than about db-p2p. If a future libp2p
+ * The other half of the same mechanism, and the reason that premise is narrower than "aged out means
+ * gone for good": `toPeerPB` rebuilds a record from the addresses `pbToPeer` reported, which have
+ * already had every lapsed entry filtered out — so a write that does not name a lapsed address drops
+ * it from storage altogether, and the stamp lookup then has nothing to find. As one rule: **a lapsed
+ * address survives in storage only until the next write that does not name it, and the one write
+ * that cannot restore it is a write that does.** Which is why a peer that lapses while away comes
+ * back on its own when it reconnects, with nothing of ours involved: libp2p's
+ * `Connection.recordProtocol` merges a protocol on the first stream negotiated over the new
+ * connection, evicting the lapsed bytes before identify's own `patch` writes the addresses back and
+ * stamps them afresh.
+ *
+ * All of those are deliberately assertions about libp2p rather than about db-p2p. If a future libp2p
  * stops ageing a re-offered address out — or starts restoring one — the middle assertion here fails
  * and tells us the repair has become redundant rather than load-bearing, which is the signal to
  * delete it (see `restoreAgedOutAddresses`). The repair's own half then pins what it must leave
@@ -35,6 +46,7 @@ import { noise } from '@chainsafe/libp2p-noise';
 import { yamux } from '@chainsafe/libp2p-yamux';
 import { generateKeyPair } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
+import { multiaddr } from '@multiformats/multiaddr';
 import type { Peer, PeerId } from '@libp2p/interface';
 import { waitForValue } from '@optimystic/db-core/test';
 import { mergePeerAddresses, MERGED_ADDRS_TTL_MS, type AddressLog, type PeerAddressBookHost } from '../src/peer-address-book.js';
@@ -146,5 +158,28 @@ describe('a relearned address comes back', () => {
 		// The repair writes the address list and nothing else, so the rest of the record survives it.
 		expect([...restored.protocols], 'a repair must not clobber the record it is repairing')
 			.to.deep.equal([RECORD_PROTOCOL]);
+	});
+
+	it('loses a lapsed address on a write that does not name it, so the next write of it lands', async () => {
+		const peer = await makePeerId();
+		const addr = '/ip4/10.0.0.7/tcp/4001';
+
+		await node.peerStore.merge(peer, { multiaddrs: [multiaddr(addr)], protocols: [RECORD_PROTOCOL] });
+		expect(addressTexts(await node.peerStore.get(peer))).to.deep.equal([addr]);
+
+		await sleep(MAX_ADDRESS_AGE_MS + AGEING_SLACK_MS);
+		expect(addressTexts(await node.peerStore.get(peer)), 'libp2p ages a peer\'s addresses out of every read')
+			.to.deep.equal([]);
+
+		// A write naming no address at all — which is what libp2p's own `Connection.recordProtocol`
+		// does on the first stream negotiated over a newly opened connection.
+		await node.peerStore.merge(peer, { protocols: [RECORD_PROTOCOL] });
+		// Then the same address bytes again, as that connection's identify goes on to write them.
+		await node.peerStore.merge(peer, { multiaddrs: [multiaddr(addr)] });
+
+		expect(
+			addressTexts(await node.peerStore.get(peer)),
+			'a write naming no address takes the lapsed entry out of storage, leaving no stamp to inherit — which is why a peer that lapsed while away is readable again once it reconnects, and why the repair has to remove before it rewrites'
+		).to.deep.equal([addr]);
 	});
 });
