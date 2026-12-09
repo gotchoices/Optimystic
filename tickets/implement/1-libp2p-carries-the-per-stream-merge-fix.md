@@ -2,6 +2,9 @@ description: libp2p rewrites what a node knows about the other machine on every 
 architecture: docs/internals.md#third-party-address-learning
 files: packages/db-p2p/src/network/protocol-merge-throttle.ts, packages/db-p2p/src/network/storage-claim-filter.ts, packages/db-p2p/src/libp2p-node-base.ts, packages/db-p2p/test/protocol-merge-throttle.spec.ts, packages/db-p2p/test/libp2p-merges-protocol-per-stream.spec.ts, packages/db-p2p/src/network/prepared-streams.ts, packages/db-p2p/package.json, packages/quereus-plugin-optimystic/package.json, packages/substrate-simulator/package.json, docs/internals.md, docs/debugging.md
 difficulty: easy
+decision: done
+decision-note: Confirmed by the maintainer: libp2p/js-libp2p#3692 is merged and released. libp2p 3.5.4 (2026-12-04) lists "stop rewriting the peer record on every stream (#3692)" in its release notes, with @libp2p/peer-store raised to ^12.0.35. Raise libp2p to ^3.5.4 and remove the stopgap as below; check the @libp2p/interface minor in scripts/shared-majors.cjs moves with it and that every @libp2p/* dependency resolves on one interface major (yarn lint:deps).
+decided: maintainer, 2026-12-09
 ----
 
 **Blocked: a dependency outside this repository.** Unblocks when a published `libp2p` release contains [libp2p/js-libp2p#3692](https://github.com/libp2p/js-libp2p/pull/3692) ("fix: stop rewriting the peer record on every stream"). As of 2026-10-31 the PR is open and unmerged; we depend on `libp2p` `^3.3.11`.
