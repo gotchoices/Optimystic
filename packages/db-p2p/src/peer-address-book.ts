@@ -1,6 +1,7 @@
 import type { PeerId } from '@libp2p/interface'
 import { peerIdFromString } from '@libp2p/peer-id'
 import { multiaddr, type Component, type Multiaddr } from '@multiformats/multiaddr'
+import { LruMap } from '@optimystic/db-core'
 
 /**
  * Cap on addresses merged per peer from one application-level message.
@@ -276,6 +277,118 @@ export function classifySelfDialability(addrs: readonly string[], selfPeerId: st
 }
 
 /**
+ * How long one peer's remembered offer suppresses an identical one.
+ *
+ * The TTL exists for exactly one thing, the thing libp2p reports by no event: the peer store
+ * dropping a record, or ageing an address out of one, from under us. Nothing else needs it — a peer
+ * whose addresses really change (a phone that moved networks) arrives carrying a different set, so
+ * the memo misses and the merge happens at once. A minute, matching `PEER_RECORD_TTL_MS` in
+ * `network/peer-record-cache.ts` and `PROTOCOL_MERGE_INTERVAL_MS`, which bound the same staleness
+ * from the same silence.
+ */
+export const MERGED_ADDRS_TTL_MS = 60_000
+
+/**
+ * How many peers' last offers one host remembers. A peer evicted from it merges on its next offer.
+ *
+ * The set is a cohort's members plus redirect targets plus bootstrap peers — single digits in a real
+ * deployment — so this is a guard against an unbounded ring, not a working limit.
+ */
+export const MERGED_ADDRS_TRACKED_PEERS = 256
+
+/**
+ * An offer longer than this is never remembered, and merges exactly as it did before the memo.
+ *
+ * The offered list is attacker-authored (see {@link MAX_LEARNED_PEERS_PER_RECORD}) and the memo
+ * holds the whole of it as a key, so without a bound one record could make a node hold megabytes of
+ * address text. Twice {@link MAX_MERGED_ADDRS_PER_PEER}, since an honest offer is a cohort member's
+ * publishable set, which its producer has already capped, and an offer this long is paying for the
+ * peer-store round trip regardless. Worst case at these numbers is 256 peers × 16 addresses, about
+ * 400 KB, and only if 256 distinct peers each offer 16 long addresses.
+ */
+export const MERGED_ADDRS_MEMO_MAX_OFFERED = 16
+
+/** Optional behaviour for {@link mergePeerAddresses}. */
+export interface MergePeerAddressesOptions {
+	/** The clock the memo's TTL reads; `Date.now` when omitted. Injected so the TTL needs no timers to test. */
+	now?: () => number
+}
+
+/** One peer's most recently dispatched offer, keyed as {@link offeredSetKey} spells it. */
+interface MergedOffer {
+	readonly key: string
+	readonly mergedAt: number
+}
+
+/**
+ * Per host, the address set most recently offered to the peer store for each peer: the memo that
+ * keeps a commit from re-merging a cohort's unchanged addresses.
+ *
+ * In the steady state every address a cluster record carries is one this node has already written
+ * for that peer. Measured on three real libp2p nodes over loopback (`clusterSize: 3`), **32 of the
+ * 32 address merges one commit performed re-merged a set identical to the previous one for that
+ * peer** (gotchoices/Optimystic#70), and the next commit cost the same as the first. None of those
+ * merges is cheap: `@libp2p/peer-store`'s `merge` takes the peer's write lock, decodes the stored
+ * record, rebuilds it through `pbToPeer` (one `multiaddr()` parse per stored address), re-dedupes
+ * and re-sorts the address list, re-encodes it, writes it back **unconditionally** —
+ * `#saveIfDifferent` names only the `updated` flag it puts on the dispatched event — and then
+ * rebuilds the record once more for that event's detail. Those 32 re-merges were 548 of the 1032
+ * multiaddr parses one commit spent, plus 32 protobuf encodes and 32 datastore writes.
+ *
+ * The check sits **inside `mergePeerAddresses`, above `validMultiaddrStrings`**, keyed on the raw
+ * `addrs` the caller handed us, so the skip takes the validation parse, the second parse into
+ * `Multiaddr` objects, and the whole peer-store round trip with it: about 852 of those 1032 parses.
+ *
+ * NOTE: accepted tradeoff — putting this in the `peerStore.merge` wrapper chain beside
+ * `throttleProtocolMerges` and `filterStorageClaimMerges` was proposed and declined. A wrapper
+ * there is the tidier home, but it sits downstream of this module's own two parse passes: it would
+ * remove the peer store's 548 parses and still pay the ~304 this file spends validating and
+ * re-parsing a set it is about to discard. Revisit only if a caller outside this module starts
+ * offering addresses to the peer store directly — `test/unchanged-cohort-merges-nothing.integration.spec.ts`
+ * is what would catch that.
+ *
+ * NOTE: accepted tradeoff — `peerStore.delete` is NOT wrapped to forget a peer's entry, the way
+ * `throttleProtocolMerges` wraps it for its own bookkeeping, so {@link MERGED_ADDRS_TTL_MS} is the
+ * only bound on a record deleted under us. That throttle *is* a peerStore wrapper and can hook
+ * `delete`; this memo is not — its {@link PeerAddressBookHost} exposes `merge` and `get` and nothing
+ * else — and monkey-patching `delete` from here to gain the hook would be worse than the TTL it
+ * replaces. The exposure is small: no production path in this repository removes a peer record (the
+ * only `peerStore.delete` here is that throttle's own wrapper, and p2p-fret's `fret-service` records
+ * that libp2p never calls it), so this costs an embedding application that deletes a record directly
+ * one TTL before the addresses come back, rather than the next offer. Revisit if a host turns up
+ * that deletes peer records as part of normal operation.
+ */
+const mergedOffers = new WeakMap<PeerAddressBookHost, LruMap<string, MergedOffer>>()
+
+/**
+ * The memo for one host, created on first use.
+ *
+ * A `WeakMap` on the host rather than a module-global keyed by peer id: this package's suite runs
+ * several nodes in one process, and a global would let one node's merges suppress another's. Not a
+ * constructor parameter either — the host object is the same libp2p node at all three call sites
+ * (`Libp2pKeyPeerNetwork.recordPeerAddresses`, the cluster service's `recordPeerAddresses`
+ * component, and the matchmaking arrival push), so one memo per node is shared by every record and
+ * redirect path without threading state through ten-argument constructors.
+ */
+function offersFor(host: PeerAddressBookHost): LruMap<string, MergedOffer> {
+	let offers = mergedOffers.get(host)
+	if (offers === undefined) {
+		offers = new LruMap<string, MergedOffer>(MERGED_ADDRS_TRACKED_PEERS)
+		mergedOffers.set(host, offers)
+	}
+	return offers
+}
+
+/** The identity of an offered address set: order-independent, and unforgeable from an address's own text. */
+function offeredSetKey(addrs: readonly string[]): string {
+	// Sorted so two callers offering the same set in a different order hit the memo. JSON rather
+	// than a joined separator because this keys the RAW offer, before `validMultiaddrStrings` has
+	// had a say: a crafted entry containing the separator would otherwise key the same as the two
+	// honest addresses it imitates, and suppress their merge for a TTL.
+	return JSON.stringify([...addrs].sort())
+}
+
+/**
  * Write dialable addresses for `peerId` into the libp2p address book, from addresses
  * carried by an application-level message.
  *
@@ -285,12 +398,20 @@ export function classifySelfDialability(addrs: readonly string[], selfPeerId: st
  * That is precisely why it is safe to consume addresses from an unverified message —
  * and why the cost, not the authenticity, is what needs bounding (see
  * {@link MAX_MERGED_ADDRS_PER_PEER}).
+ *
+ * An offer identical to the one this host last dispatched for the same peer is skipped outright
+ * (see {@link mergedOffers}) — silently, because 32 skips per commit would make the
+ * `peer-address-book` tag unreadable, and because `peer-address-book:merge` is then the honest count
+ * of merges actually sent. Everything below that check is unchanged: the caps, the validation and
+ * its `WARN:` lines, and the failure log all behave as they did; the memo decides only whether the
+ * body runs at all.
  */
 export function mergePeerAddresses(
 	host: PeerAddressBookHost,
 	peerId: PeerId,
 	addrs: string[],
-	log: AddressLog
+	log: AddressLog,
+	options: MergePeerAddressesOptions = {}
 ): void {
 	// A self entry is meaningless to our own dialer and, for a relay-only self, self-referential.
 	if (peerId.toString() === host.peerId.toString()) return
@@ -298,6 +419,18 @@ export function mergePeerAddresses(
 
 	const merge = host.peerStore?.merge
 	if (typeof merge !== 'function') return
+
+	const now = options.now ?? Date.now
+	const peerKey = peerId.toString()
+	// An over-long offer bypasses the memo entirely, so it can neither be remembered nor consult
+	// what is remembered: the alternative is letting one record decide how much the memo holds.
+	const memo = addrs.length <= MERGED_ADDRS_MEMO_MAX_OFFERED
+		? { offers: offersFor(host), key: offeredSetKey(addrs) }
+		: undefined
+	if (memo !== undefined) {
+		const last = memo.offers.get(peerKey)
+		if (last !== undefined && last.key === memo.key && now() - last.mergedAt < MERGED_ADDRS_TTL_MS) return
+	}
 
 	const valid = validMultiaddrStrings(addrs, log)
 	if (valid.length === 0) return
@@ -308,12 +441,21 @@ export function mergePeerAddresses(
 	const multiaddrs = valid.slice(0, MAX_MERGED_ADDRS_PER_PEER).map(a => multiaddr(a))
 
 	log('peer-address-book:merge peer=%s addrs=%d', peerId.toString().substring(0, 12), multiaddrs.length)
+	// Remembered at dispatch, not on resolution: a second offer of the same set arriving while the
+	// first is still in flight is just as redundant as one arriving after it.
+	if (memo !== undefined) memo.offers.set(peerKey, { key: memo.key, mergedAt: now() })
 	// `merge` is async and nothing downstream awaits the address book — the very next dial
 	// either sees the entry or falls back to the same failure it had before. Log a rejection
 	// rather than swallowing it: a persistently failing peerStore is exactly the condition
 	// that would make this whole mechanism silently inert.
 	void Promise.resolve(merge.call(host.peerStore, peerId, { multiaddrs }))
-		.catch((err: unknown) => log('WARN: peerStore.merge failed peer=%s %o', peerId.toString().substring(0, 12), err))
+		.catch((err: unknown) => {
+			// Forget it, so the next offer of this set retries rather than being suppressed for a
+			// TTL by a merge that never landed. `peek`, and only our own entry: a later offer may
+			// already have recorded a different set, which this failure says nothing about.
+			if (memo !== undefined && memo.offers.peek(peerKey)?.key === memo.key) memo.offers.delete(peerKey)
+			log('WARN: peerStore.merge failed peer=%s %o', peerId.toString().substring(0, 12), err)
+		})
 }
 
 /** The peer map a `ClusterRecord` carries, as it arrives off the wire (nothing about it is trusted). */

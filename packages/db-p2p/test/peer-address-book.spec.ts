@@ -3,8 +3,8 @@
  *
  * The mechanism it serves is pinned end-to-end elsewhere: `relay-third-party-address-gap.spec.ts`
  * proves a peerStore merge of a carried circuit address is what makes a relay-only cohort sibling
- * dialable at all. These tests pin the guardrails around that merge — self, garbage, volume, and
- * a failing peerStore.
+ * dialable at all. These tests pin the guardrails around that merge — self, garbage, volume, a
+ * failing peerStore, and the memo that keeps an unchanged set from being merged twice.
  */
 import { expect } from 'chai';
 import { generateKeyPair } from '@libp2p/crypto/keys';
@@ -14,7 +14,7 @@ import type { Multiaddr } from '@multiformats/multiaddr';
 import { CID } from 'multiformats/cid';
 import * as Digest from 'multiformats/hashes/digest';
 import { base58btc } from 'multiformats/bases/base58';
-import { classifySelfDialability, mergePeerAddresses, mergeRecordPeerAddresses, publishableAddrsForPeer, publishableConnectionAddr, routesThroughRelay, unionPublishableAddrs, validMultiaddrStrings, MAX_MERGED_ADDRS_PER_PEER, MAX_LEARNED_PEERS_PER_RECORD, type PeerAddressBookHost, type SelfDialability } from '../src/peer-address-book.js';
+import { classifySelfDialability, mergePeerAddresses, mergeRecordPeerAddresses, publishableAddrsForPeer, publishableConnectionAddr, routesThroughRelay, unionPublishableAddrs, validMultiaddrStrings, MAX_MERGED_ADDRS_PER_PEER, MAX_LEARNED_PEERS_PER_RECORD, MERGED_ADDRS_MEMO_MAX_OFFERED, MERGED_ADDRS_TTL_MS, type PeerAddressBookHost, type SelfDialability } from '../src/peer-address-book.js';
 
 const makePeerId = async (): Promise<PeerId> => peerIdFromPrivateKey(await generateKeyPair('Ed25519'));
 
@@ -459,6 +459,156 @@ describe('peer-address-book', () => {
 			mergePeerAddresses(host, other, [], log);
 
 			expect(merged).to.have.length(0);
+		});
+	});
+
+	/**
+	 * Ticket: a-commit-skips-the-cohorts-unchanged-address-merges (gotchoices/Optimystic#70).
+	 *
+	 * In the steady state every address a cluster record carries is one this node has already
+	 * written for that peer: on a three-node mesh, 32 of the 32 address merges one commit performed
+	 * re-merged a set identical to the previous one, and `@libp2p/peer-store`'s `merge` re-parses,
+	 * re-sorts, re-encodes and re-writes the whole record every time regardless. The memo skips the
+	 * *offer* rather than the write, which is why these tests assert on merges never reaching the
+	 * store at all: everything between the check and the store — the validation parse and the
+	 * per-address `multiaddr()` — is skipped with it.
+	 *
+	 * `makeHost` builds a fresh host per test, and the memo is keyed on the host, so these tests
+	 * neither see nor leak each other's state (and neither do the tests above).
+	 */
+	describe('mergePeerAddresses — the unchanged-set memo', () => {
+		it('skips a second offer of the same set, whatever order it arrives in', async () => {
+			const self = await makePeerId();
+			const other = await makePeerId();
+			const { host, merged } = makeHost(self);
+			const { log, lines } = makeLog();
+			const offered = addrs(3);
+
+			mergePeerAddresses(host, other, offered, log);
+			// Reversed on purpose: the inbound record path and the outbound one build their lists
+			// independently, so the memo must identify the SET, not the order it arrived in.
+			mergePeerAddresses(host, other, [...offered].reverse(), log);
+
+			expect(merged, 'the peer store must not be asked to rewrite a record it already holds')
+				.to.have.length(1);
+			// A skip logs nothing — 32 of them per commit would make the tag unreadable — which is
+			// what makes `peer-address-book:merge` the honest count of merges actually sent.
+			expect(lines.filter(l => l.startsWith('peer-address-book:merge'))).to.have.length(1);
+		});
+
+		it('merges at once when the set really changes', async () => {
+			const self = await makePeerId();
+			const other = await makePeerId();
+			const { host, merged } = makeHost(self);
+			const { log } = makeLog();
+			const first = '/ip4/10.0.0.5/tcp/4001';
+			const second = '/ip4/192.168.1.9/tcp/4001';
+
+			mergePeerAddresses(host, other, [first], log);
+			mergePeerAddresses(host, other, [first, second], log);
+
+			// The case that matters — a phone that moved networks — needs no event wiring: a
+			// different set keys differently, so the memo simply misses. That is why this is a memo
+			// and not a cache with invalidation.
+			expect(merged, "a peer whose addresses changed is taught them immediately").to.have.length(2);
+			expect(merged[1]!.multiaddrs.map(m => m.toString())).to.deep.equal([first, second]);
+		});
+
+		it('lets the skip lapse once MERGED_ADDRS_TTL_MS has passed', async () => {
+			const self = await makePeerId();
+			const other = await makePeerId();
+			const { host, merged } = makeHost(self);
+			const { log } = makeLog();
+			const offered = addrs(2);
+			let clock = 1_000;
+			const now = () => clock;
+
+			mergePeerAddresses(host, other, offered, log, { now });
+			clock += MERGED_ADDRS_TTL_MS - 1;
+			mergePeerAddresses(host, other, offered, log, { now });
+			expect(merged, 'inside the TTL the offer is still redundant').to.have.length(1);
+
+			clock += 1;
+			mergePeerAddresses(host, other, offered, log, { now });
+
+			// The TTL exists for the one thing libp2p reports by no event: the peer store dropping a
+			// record, or ageing an address out of one, from under us.
+			expect(merged, 'past the TTL the offer is made again').to.have.length(2);
+		});
+
+		it(`never remembers an offer longer than MERGED_ADDRS_MEMO_MAX_OFFERED (${MERGED_ADDRS_MEMO_MAX_OFFERED})`, async () => {
+			const self = await makePeerId();
+			const other = await makePeerId();
+			const { host, merged } = makeHost(self);
+			const { log } = makeLog();
+			const offered = addrs(MERGED_ADDRS_MEMO_MAX_OFFERED + 1);
+
+			mergePeerAddresses(host, other, offered, log);
+			mergePeerAddresses(host, other, offered, log);
+
+			// The offered list is attacker-authored and the memo holds the whole of it as its key,
+			// so above the bound this behaves exactly as it did before the memo existed — otherwise
+			// one record decides how much address text a node holds.
+			expect(merged).to.have.length(2);
+		});
+
+		it('keeps one memo per host, so one node cannot answer for another', async () => {
+			// This package's suite runs several real nodes in one process, and so does an embedding
+			// application; a module-global keyed by peer id would let the first node's merge
+			// suppress the second node's, which has written nothing.
+			const other = await makePeerId();
+			const a = makeHost(await makePeerId());
+			const b = makeHost(await makePeerId());
+			const { log } = makeLog();
+			const offered = addrs(2);
+
+			mergePeerAddresses(a.host, other, offered, log);
+			mergePeerAddresses(b.host, other, offered, log);
+
+			expect(a.merged).to.have.length(1);
+			expect(b.merged, "a second node's address book is still empty and must be written")
+				.to.have.length(1);
+		});
+
+		it('retries on the next offer after a peerStore.merge that rejected', async () => {
+			const self = await makePeerId();
+			const other = await makePeerId();
+			let broken = true;
+			const { host, merged } = makeHost(self, async () => {
+				if (broken) throw new Error('peerStore is broken');
+			});
+			const { log } = makeLog();
+			const offered = addrs(2);
+
+			mergePeerAddresses(host, other, offered, log);
+			await flush();
+			broken = false;
+			mergePeerAddresses(host, other, offered, log);
+			await flush();
+
+			// A merge that never landed taught the store nothing, so remembering it would suppress
+			// the set for a whole TTL on the strength of a failure.
+			expect(merged, 'a rejected merge must not count as a merge').to.have.length(2);
+		});
+
+		it('cannot be fooled by an offered address that imitates two others', async () => {
+			const self = await makePeerId();
+			const other = await makePeerId();
+			const { host, merged } = makeHost(self);
+			const { log } = makeLog();
+			const [a, b, c] = addrs(3) as [string, string, string];
+
+			// The memo keys the RAW offer, before validation has had a say. Under a joined-string
+			// key, `[a, 'b c']` spells the same text as the honest `[a, b, c]`, and the crafted
+			// offer is still dispatched (its `a` is valid) — so it would record the honest set's key
+			// and suppress that set's merge for a TTL, losing two of the peer's addresses.
+			mergePeerAddresses(host, other, [a, `${b} ${c}`], log);
+			expect(merged, "the crafted offer merges the one address of it that parses").to.have.length(1);
+
+			mergePeerAddresses(host, other, [a, b, c], log);
+
+			expect(merged, 'and must not have claimed the honest set as already merged').to.have.length(2);
+			expect(merged[1]!.multiaddrs.map(m => m.toString())).to.deep.equal([a, b, c]);
 		});
 	});
 
