@@ -640,6 +640,16 @@ function claimRepairWindow(offers: LruMap<string, MergedOffer>, peerKey: string,
 }
 
 /**
+ * Can this host do both of {@link restampStoredAddresses}'s writes? Every caller asks before it
+ * starts, because every caller has its own success to log and must not log it when the primitive
+ * wrote nothing — a `peerStore` slice carrying `merge` but no `patch` is a shape this interface
+ * declares supported.
+ */
+function canRestampAddresses(host: PeerAddressBookHost): boolean {
+	return typeof host.peerStore?.patch === 'function' && typeof host.peerStore?.merge === 'function'
+}
+
+/**
  * The one place that knows how to give a stored address a fresh timestamp: take the record's
  * addresses out of storage, then write back the ones that should carry the current time.
  *
@@ -726,6 +736,7 @@ async function restoreAgedOutAddresses(
 	log: AddressLog,
 	forget: () => void
 ): Promise<void> {
+	if (!canRestampAddresses(host)) return
 	const short = peerKey.substring(0, 12)
 	let resolved: unknown
 	try {
@@ -944,12 +955,25 @@ export const CONNECTED_ADDRS_REFRESH_INTERVAL_MS = 20 * 60_000
  * halves — keep `[a0]` and re-stamp the rest, then keep the rest and re-stamp `[a0]` — which is four
  * writes and never empty for a peer holding more than one address. Revisit if that log line actually
  * shows up.
+ *
+ * NOTE: re-stamping EVERYTHING means a connected peer's addresses stop ageing out entirely, including
+ * the ones a third party taught us through {@link mergePeerAddresses} — which is additive, so a
+ * stale address another node keeps reporting is pinned alive for as long as the connection lives
+ * rather than lapsing in an hour, and this node goes on publishing it for that peer
+ * ({@link publishableAddrsForPeer}), costing third parties a dial each. Bounded, and self-correcting
+ * in the steady state: identify's `patch` REPLACES the whole list on every connection and every
+ * identify-push, so each one prunes whatever third parties added. Unmeasured, and not separable from
+ * the remedy — the addresses this pass exists for are indistinguishable from the rest at this layer
+ * (nothing records which writer taught us an address). If it ever matters, re-stamp only the
+ * addresses the record reports as this peer's own listen addresses, which needs provenance the peer
+ * store does not keep. Revisit if a peer's stale addresses show up in `findCluster` output or dial
+ * failures against a connected peer.
  */
 export async function refreshStoredAddresses(host: PeerAddressBookHost, peerId: PeerId, log: AddressLog): Promise<boolean> {
 	const store = host.peerStore
 	const get = store?.get
 	const merge = store?.merge
-	if (typeof get !== 'function' || typeof store?.patch !== 'function' || typeof merge !== 'function') return false
+	if (typeof get !== 'function' || typeof merge !== 'function' || !canRestampAddresses(host)) return false
 	const short = peerId.toString().substring(0, 12)
 	let live: StoredAddress[] | undefined
 	try {
