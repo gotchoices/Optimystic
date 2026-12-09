@@ -50,7 +50,7 @@ import { clusterMember, type ReconcileBlockCallback, type CommitCertificateSink,
 import { createReconcileBlock } from './cluster/reconcile-block.js';
 import { resolveClusterPolicy, type ClusterPolicyOptions, type ResolvedClusterPolicy } from './cluster/cluster-policy.js';
 import { assertClusterSizeCoupling } from './cluster/cluster-size-coupling.js';
-import type { Libp2pConnectionTimeouts } from './connection-monitor.js';
+import { assertConnectionCount, DEFAULT_MAX_CONNECTIONS, type Libp2pConnectionLimits } from './connection-monitor.js';
 import { createCommitCertStore, makeClusterCommitCertExtractor, type CommitCertStore } from './cluster/commit-cert.js';
 import { coordinatorRepo } from './repo/coordinator-repo.js';
 import { Libp2pKeyPeerNetwork, type BootstrapContactOptions, type NetworkStatePersistence } from './libp2p-key-network.js';
@@ -734,9 +734,9 @@ export type NodeOptions = ClusterPolicyOptions & {
 	pingHandlerTimeoutMs?: number;
 
 	/**
-	 * Explicit connection-manager deadlines, passed to libp2p unchanged. Each one set here overrides
-	 * the value derived from {@link NodeOptions.linkRoundTripMs}; a deployment that declares its link
-	 * round trip has no need to set any of them.
+	 * Explicit connection-manager deadlines and admission limits, passed to libp2p unchanged. Each
+	 * deadline set here overrides the value derived from {@link NodeOptions.linkRoundTripMs}; a
+	 * deployment that declares its link round trip has no need to set any of them.
 	 *
 	 * - `dialTimeout` — how long an outbound dial may take, socket through upgrade, when the caller
 	 *   passes no abort signal of its own. The same value bounds each dial FRET's maintenance redial
@@ -748,6 +748,20 @@ export type NodeOptions = ClusterPolicyOptions & {
 	 *   (encryption + muxer) before this node discards it.
 	 * - `addressDialTimeout` — how long one address of a peer may take to connect, inside any dial,
 	 *   including the RPC clients' own.
+	 *
+	 * The three limits below are counts, not deadlines: no round trip derives them, so each is passed
+	 * on only when set, leaving libp2p's own default otherwise — except `maxConnections`, which
+	 * defaults to {@link DEFAULT_MAX_CONNECTIONS} (16) rather than libp2p's 300. Each must be a whole
+	 * number at or above 1 or node construction throws ({@link assertConnectionCount}).
+	 *
+	 * - `maxConnections` — connections this node holds before libp2p refuses further inbound ones.
+	 *   A relay, bootstrap node or coordinator many machines reach at once has to raise it; see
+	 *   {@link DEFAULT_MAX_CONNECTIONS} for why the default is low.
+	 * - `inboundConnectionThreshold` — inbound connections per second accepted from one remote host
+	 *   (libp2p's default 5). Raise it where many machines share one address — one NAT, or one test
+	 *   host — and so reconnect together after a relay restart.
+	 * - `maxIncomingPendingConnections` — inbound connections that may be mid-upgrade at once
+	 *   (libp2p's default 10). The same burst of reconnections is what exhausts it.
 	 *
 	 * Unset, each is derived from the declared round trip and floors at libp2p's own default:
 	 * `dialTimeout` is `LinkDeadlines.libp2pDialTimeoutMs` (10s, or ten round trips),
@@ -764,7 +778,7 @@ export type NodeOptions = ClusterPolicyOptions & {
 	 * under their own deadlines, which the same declaration derives (`resolveLinkDeadlines` in
 	 * `rpc-deadline.ts`) and this option does not change; {@link NodeOptions.rpcDeadlines} sets those.
 	 */
-	connectionManager?: Libp2pConnectionTimeouts;
+	connectionManager?: Libp2pConnectionLimits;
 
 	/**
 	 * Explicit deadlines for this package's own RPCs, used exactly as given in place of the values
@@ -1416,6 +1430,9 @@ export async function createLibp2pNodeBase(
 	const bootstrapContactTimeoutMs = resolveBootstrapContactTimeoutMs(options.bootstrapContactTimeoutMs, linkDeadlines);
 	// One value for libp2p's connection manager and FRET's maintenance redial, so the two cannot drift.
 	const libp2pDialTimeoutMs = resolveLibp2pDialTimeoutMs(options.connectionManager?.dialTimeout, linkDeadlines);
+	assertConnectionCount('maxConnections', options.connectionManager?.maxConnections);
+	assertConnectionCount('inboundConnectionThreshold', options.connectionManager?.inboundConnectionThreshold);
+	assertConnectionCount('maxIncomingPendingConnections', options.connectionManager?.maxIncomingPendingConnections);
 	const pingHandlerTimeoutMs = resolvePingHandlerTimeoutMs(options.pingHandlerTimeoutMs, options.connectionMonitor);
 
 	// Every cluster-policy default lives in `cluster/cluster-policy.ts` — including WHY the admission
@@ -1626,7 +1643,17 @@ export async function createLibp2pNodeBase(
 			// ignored under the former `libp2pOptions as any` (removed with this change). This libp2p
 			// version has no such keys — auto-dial is now default connection-manager behavior with no
 			// direct replacement — so they are dropped rather than re-cast. See review handoff.
-			maxConnections: 16,
+			// A count, not a deadline: no link round trip derives it. See `DEFAULT_MAX_CONNECTIONS`
+			// for why the default is far under libp2p's 300, and who has to raise it.
+			maxConnections: options.connectionManager?.maxConnections ?? DEFAULT_MAX_CONNECTIONS,
+			// Passed on only when set: unlike the deadlines there is no value of ours to prefer, so an
+			// absent one must reach libp2p as absent and keep libp2p's own default.
+			...(options.connectionManager?.inboundConnectionThreshold === undefined
+				? {}
+				: { inboundConnectionThreshold: options.connectionManager.inboundConnectionThreshold }),
+			...(options.connectionManager?.maxIncomingPendingConnections === undefined
+				? {}
+				: { maxIncomingPendingConnections: options.connectionManager.maxIncomingPendingConnections }),
 			// Always explicit, so the undeclared fallback (10_000, libp2p's own default) does not move
 			// with libp2p. Both ends: every node is someone's listener.
 			inboundUpgradeTimeout: options.connectionManager?.inboundUpgradeTimeout ?? linkDeadlines.inboundUpgradeTimeoutMs,

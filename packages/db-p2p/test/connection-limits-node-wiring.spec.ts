@@ -1,7 +1,7 @@
 /**
  * Node-level wiring for `NodeOptions.connectionManager`.
  *
- * Two real nodes over loopback TCP. Each case gives one side a 1ms deadline — far below what a
+ * Two real nodes over loopback TCP. Each deadline case gives one side a 1ms deadline — far below what a
  * Noise + yamux upgrade takes even on loopback, and four orders of magnitude under libp2p's 10s
  * defaults — so a failed dial is only explained by the supplied value reaching libp2p's
  * connection manager. The control dial with nothing declared shows the pair connects otherwise.
@@ -9,12 +9,12 @@
 import { expect } from 'chai';
 import { multiaddr } from '@multiformats/multiaddr';
 import { createLibp2pNode } from '../src/libp2p-node.js';
-import type { Libp2pConnectionTimeouts } from '../src/connection-monitor.js';
+import { DEFAULT_MAX_CONNECTIONS, type Libp2pConnectionLimits } from '../src/connection-monitor.js';
 import type { OptimysticNode } from '../src/optimystic-node.js';
 import { pickLocalTcpMultiaddr } from './util/multiaddrs.js';
 
 /** Distinct per-spec so concurrent specs on network-scoped protocol ids cannot cross-talk. */
-const NETWORK = 'connection-timeouts-node-wiring';
+const NETWORK = 'connection-limits-node-wiring';
 
 const TOO_SHORT_MS = 1;
 
@@ -27,13 +27,19 @@ function fretDialTimeoutMs(node: OptimysticNode): number | undefined {
 	return wrapper?.inner?.cfg?.dialTimeoutMs;
 }
 
-describe('connectionManager timeouts — node-level wiring', function () {
+/** What the running connection manager will actually admit, as libp2p resolved it. */
+function maxConnections(node: OptimysticNode): number {
+	return (node as unknown as { components: { connectionManager: { getMaxConnections(): number } } })
+		.components.connectionManager.getMaxConnections();
+}
+
+describe('connectionManager limits — node-level wiring', function () {
 	// Two real libp2p boots dominate.
 	this.timeout(60_000);
 
 	const nodes: OptimysticNode[] = [];
 
-	async function spawn(connectionManager?: Libp2pConnectionTimeouts): Promise<OptimysticNode> {
+	async function spawn(connectionManager?: Libp2pConnectionLimits): Promise<OptimysticNode> {
 		const node = await createLibp2pNode({
 			port: 0,
 			networkName: NETWORK,
@@ -82,5 +88,29 @@ describe('connectionManager timeouts — node-level wiring', function () {
 		const dialer = await spawn();
 		const listener = await spawn({ inboundUpgradeTimeout: TOO_SHORT_MS });
 		expect(await dialFails(dialer, listener), 'the supplied inboundUpgradeTimeout did not reach libp2p').to.equal(true);
+	});
+
+	it('applies the declared maxConnections', async () => {
+		const node = await spawn({ maxConnections: 256 });
+		expect(maxConnections(node)).to.equal(256);
+	});
+
+	it('holds maxConnections at the package default when unset', async () => {
+		const node = await spawn();
+		expect(maxConnections(node)).to.equal(DEFAULT_MAX_CONNECTIONS);
+	});
+
+	// libp2p's own check is `maxConnections < 1`, which `NaN` passes — and a `NaN` limit then fails
+	// every "do we have room?" comparison, so the node refuses every inbound connection in silence.
+	// `Number(…)` of a mis-typed configuration value is how a host arrives at one.
+	it('refuses a NaN maxConnections at construction', async () => {
+		let thrown: unknown;
+		try {
+			await spawn({ maxConnections: Number('not a number') });
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown, 'a NaN maxConnections reached libp2p unchecked').to.be.instanceOf(RangeError);
+		expect((thrown as RangeError).message).to.match(/maxConnections must be a whole number/);
 	});
 });
