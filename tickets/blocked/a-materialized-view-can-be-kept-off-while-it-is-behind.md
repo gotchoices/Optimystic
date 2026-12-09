@@ -6,7 +6,7 @@ files: @quereus/quereus/src/core/database.ts (`Database.markMaterializedViewStal
 
 # A materialized view can be kept off while it is behind
 
-**Blocked: external dependency (Quereus).** Unblocks when Quereus publishes an API with the capability below; then this becomes an implement ticket for the Optimystic side, whose design is at the end.
+**Blocked: external dependency (Quereus).** Unblocks when Quereus publishes an API with the capability below; then this becomes an implement ticket for the Optimystic side, whose design is at the end. Requested in Quereus as backlog ticket `feat-a-host-can-mark-a-materialized-view-behind-its-sources` (2026-12-09); checked against Quereus v6.1.0 that day, which still keeps `markMaterializedViewStale` internal and serves a stale view's stored rows on a direct read.
 
 ## Why
 
