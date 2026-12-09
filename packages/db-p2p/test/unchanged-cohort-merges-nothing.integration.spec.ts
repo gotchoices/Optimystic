@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import { Tree, routingKeyForBlock } from '@optimystic/db-core';
 import { waitFor } from '@optimystic/db-core/test';
 import { multiaddr } from '@multiformats/multiaddr';
+import { peerDiscoverySymbol } from '@libp2p/interface';
 import type { AbortOptions, Peer, PeerData, PeerId } from '@libp2p/interface';
 import { createLibp2pNode, type ServingNodeOptions } from '../src/libp2p-node.js';
 import type { OptimysticNode } from '../src/optimystic-node.js';
@@ -50,9 +51,12 @@ const rows = (from: number): Array<[number, Row]> =>
  * the other end — every address merge libp2p itself makes carries further keys (the dial queue's
  * `metadata` with its last-dial stamp, identify's `protocols`), so a lone `multiaddrs` is ours.
  *
- * NOTE: that attribution is libp2p's current shape, not a guarantee. If a libp2p release starts
- * merging a lone `multiaddrs` of its own, this spec fails with that merge in its message rather
- * than with one of ours; read the failing line's addresses before suspecting the memo.
+ * NOTE: that attribution holds for the merges libp2p makes on a CONNECTION — it does not hold for
+ * the ones it makes on DISCOVERY. `libp2p.#onDiscoveryPeer` merges `{ multiaddrs }` and nothing
+ * else for every peer any discovery service announces, which is this exact one-key shape, so a
+ * discovery merge is indistinguishable from ours and no predicate can separate the two. That is
+ * why {@link quiesceDiscovery} empties the measured window of discovery instead: shape decides
+ * what is counted, but what may reach the store at all is decided by source.
  */
 const isAddressMerge = (data: PeerData): boolean => {
 	const keys = Object.keys(data);
@@ -82,6 +86,54 @@ function recordAddressMerges(mesh: OptimysticNode[]): { merges: string[], stop: 
 		restore.push(() => { store.merge = merge; });
 	}
 	return { merges, stop: () => { for (const undo of restore) undo(); } };
+}
+
+/**
+ * Stop every libp2p peer-discovery service on `node`, and answer how many were stopped.
+ *
+ * Why the measured window needs this: libp2p's discovery sink merges a lone `multiaddrs` (see
+ * {@link isAddressMerge}), and two services on this node reach that sink on their own clocks —
+ * neither of them tied to a commit, and both of them live while this spec runs:
+ *
+ *   - `@libp2p/bootstrap` fires ONCE, on a `setTimeout` of 1000 ms after the node starts, and
+ *     announces each configured `bootstrapNodes` entry. It merges the bootstrap peer's multiaddr,
+ *     so it reads exactly like a cohort member's address arriving on a record. Only the two nodes
+ *     given a bootstrap address run it.
+ *   - FRET's `FretPeerDiscovery` sweeps on a `setInterval` of 5 s and announces each ring member
+ *     the lap after classification first labels it live, with a deliberately EMPTY address list
+ *     (FRET's addresses reach the peer store through `consumePeerRecord`, not through discovery).
+ *     Every node runs it, including the one with no bootstrap peers.
+ *
+ * Measured on this shape: holding the window open for 14 s with nothing driven by hand collects
+ * six of FRET's, every one attributed by stack to `FretPeerDiscovery.scanOnce` off its interval
+ * timer. The window this spec actually opens is ~1-3 s wide and sits right where both clocks land,
+ * so whether it catches them is a coin toss — which is the whole intermittency.
+ *
+ * Stopping them is sound at this point rather than a convenience: the trio is already dialed by
+ * hand, every pair is connected, and FRET has stabilized on one cohort, so neither service has
+ * anything left to contribute to the commit being measured.
+ *
+ * Found through `peerDiscoverySymbol` rather than by component name, so that a discovery service
+ * added to the node later is quiesced too instead of silently re-opening the window; the caller
+ * asserts the count for the same reason, so a moved seam fails this spec loudly.
+ */
+async function quiesceDiscovery(node: OptimysticNode): Promise<number> {
+	const components = (node as unknown as { components?: { components?: Record<string, unknown> } })
+		.components?.components;
+	if (components === undefined) {
+		throw new Error('libp2p components are unreachable: the peer-discovery quiesce seam moved');
+	}
+	let stopped = 0;
+	for (const component of Object.values(components)) {
+		if (typeof component !== 'object' || component === null) continue;
+		const discovery = (component as Record<symbol, unknown>)[peerDiscoverySymbol];
+		if (typeof discovery !== 'object' || discovery === null) continue;
+		const stop = (discovery as { stop?: unknown }).stop;
+		if (typeof stop !== 'function') continue;
+		await (stop as () => unknown).call(discovery);
+		stopped++;
+	}
+	return stopped;
 }
 
 describe('An unchanged cohort costs a commit no address merges (real libp2p, three coordinators)', function () {
@@ -155,6 +207,18 @@ describe('An unchanged cohort costs a commit no address merges (real libp2p, thr
 
 	it('a steady-state commit sends no address merge', async function () {
 		const mesh = await stabilizedTrio();
+
+		// Before anything is measured, and before the warm-up: take libp2p's own discovery clocks
+		// out of the window, because what they merge is this spec's own counted shape and no
+		// predicate can tell their merges from ours. Every node runs FRET's discovery, so every
+		// node must yield at least one — a zero here means the seam moved and the window is open
+		// again, which is a failure of this spec rather than something to measure through.
+		for (const node of mesh) {
+			const stopped = await quiesceDiscovery(node);
+			expect(stopped, `node ${node.peerId.toString().substring(0, 12)} had no peer-discovery service to quiesce`)
+				.to.be.greaterThan(0);
+		}
+
 		const tree = await Tree.createOrOpen<number, Row>(transactorFor(mesh[0]!, NETWORK_NAME), TREE_ID, keyOf);
 
 		// The warm-up commit is where a cohort's addresses are genuinely learned: before the memo
