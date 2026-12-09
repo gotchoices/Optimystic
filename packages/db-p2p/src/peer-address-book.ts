@@ -657,6 +657,16 @@ function claimRepairWindow(offers: LruMap<string, MergedOffer>, peerKey: string,
  * `multiaddrs` is the same validated, truncated list the merge above dispatched — no second parse,
  * no address from the wire that {@link parseCarriableMultiaddrs} has not seen, and no path around
  * {@link MAX_MERGED_ADDRS_PER_PEER}.
+ *
+ * NOTE: `live` was read before the `patch` takes the peer's write lock, so an address another writer
+ * adds in between is replaced away by it. The peer store offers a caller no compare-and-set, so the
+ * window cannot be closed from here, only kept narrow: it opens at most once per peer per
+ * {@link MERGED_ADDRS_TTL_MS}, and only for a peer whose offered address just failed to land. A
+ * dropped address comes back on the next offer carrying it — except from the one writer that offers
+ * nothing twice, identify, which writes a connected peer's addresses once per connection. Revisit if
+ * this sequence starts running on a schedule rather than on a failed offer (the periodic refresh the
+ * `a-connected-peers-address-does-not-lapse` ticket asks for is exactly that): a pass over every
+ * connected peer opens the window against identify's writes far more often than this caller does.
  */
 async function restoreAgedOutAddresses(
 	host: PeerAddressBookHost,
