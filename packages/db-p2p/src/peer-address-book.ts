@@ -297,16 +297,30 @@ export const MERGED_ADDRS_TTL_MS = 60_000
 export const MERGED_ADDRS_TRACKED_PEERS = 256
 
 /**
- * An offer longer than this is never remembered, and merges exactly as it did before the memo.
+ * An offer of more entries than this is never remembered, and merges exactly as it did before the memo.
  *
  * The offered list is attacker-authored (see {@link MAX_LEARNED_PEERS_PER_RECORD}) and the memo
  * holds the whole of it as a key, so without a bound one record could make a node hold megabytes of
  * address text. Twice {@link MAX_MERGED_ADDRS_PER_PEER}, since an honest offer is a cohort member's
- * publishable set, which its producer has already capped, and an offer this long is paying for the
- * peer-store round trip regardless. Worst case at these numbers is 256 peers × 16 addresses, about
- * 400 KB, and only if 256 distinct peers each offer 16 long addresses.
+ * publishable set, and an offer this long is paying for the peer-store round trip regardless.
  */
 export const MERGED_ADDRS_MEMO_MAX_OFFERED = 16
+
+/**
+ * An offer whose address text totals more characters than this is never remembered either.
+ *
+ * {@link MERGED_ADDRS_MEMO_MAX_OFFERED} alone does not bound what the memo holds: the key is built
+ * from the RAW offer, above {@link validMultiaddrStrings}, and nothing anywhere bounds the length of
+ * a single offered string. One cluster frame is 8 MiB (`MAX_BLOCK_MESSAGE_BYTES`), so 64 peers
+ * × 16 entries of junk text — one valid address each, to get the entry dispatched and therefore
+ * remembered — would otherwise have the memo retain a frame's worth of that text per record, for a
+ * TTL, up to {@link MERGED_ADDRS_TRACKED_PEERS} peers' worth. With both bounds the memo holds at
+ * most 256 × 4096 characters, about 2 MB.
+ *
+ * Generous for honest traffic: the longest address form that occurs — a DNS name with a relay hop
+ * and two peer ids — is around 250 characters, so a full 16-entry honest offer comes to about 4000.
+ */
+export const MERGED_ADDRS_MEMO_MAX_CHARS = 4096
 
 /** Optional behaviour for {@link mergePeerAddresses}. */
 export interface MergePeerAddressesOptions {
@@ -314,7 +328,15 @@ export interface MergePeerAddressesOptions {
 	now?: () => number
 }
 
-/** One peer's most recently dispatched offer, keyed as {@link offeredSetKey} spells it. */
+/**
+ * One peer's most recently dispatched offer, keyed as {@link offeredSetKey} spells it.
+ *
+ * `mergedAt` is the dispatch time and is never refreshed by a lookup, which is why this is a
+ * {@link LruMap} of stamped entries rather than db-core's `ExpiringLruMap`: that map's expiry is an
+ * *idle* one, refreshed on every read, so a peer offered the same set every ten seconds would keep
+ * its entry alive indefinitely and {@link MERGED_ADDRS_TTL_MS} — whose whole job is to re-merge
+ * eventually, in case the peer store dropped the record — would never fire.
+ */
 interface MergedOffer {
 	readonly key: string
 	readonly mergedAt: number
@@ -379,6 +401,23 @@ function offersFor(host: PeerAddressBookHost): LruMap<string, MergedOffer> {
 	return offers
 }
 
+/**
+ * Whether an offer is small enough for the memo to remember, by entry count AND by text length:
+ * neither bounds the other, since no cap anywhere limits how long one offered string may be.
+ *
+ * An over-large offer bypasses the memo entirely — it can neither be remembered nor consult what is
+ * remembered — because the alternative is letting one record decide how much the memo holds.
+ */
+function memoizableOffer(addrs: readonly string[]): boolean {
+	if (addrs.length > MERGED_ADDRS_MEMO_MAX_OFFERED) return false
+	let chars = 0
+	for (const addr of addrs) {
+		chars += addr.length
+		if (chars > MERGED_ADDRS_MEMO_MAX_CHARS) return false
+	}
+	return true
+}
+
 /** The identity of an offered address set: order-independent, and unforgeable from an address's own text. */
 function offeredSetKey(addrs: readonly string[]): string {
 	// Sorted so two callers offering the same set in a different order hit the memo. JSON rather
@@ -422,9 +461,7 @@ export function mergePeerAddresses(
 
 	const now = options.now ?? Date.now
 	const peerKey = peerId.toString()
-	// An over-long offer bypasses the memo entirely, so it can neither be remembered nor consult
-	// what is remembered: the alternative is letting one record decide how much the memo holds.
-	const memo = addrs.length <= MERGED_ADDRS_MEMO_MAX_OFFERED
+	const memo = memoizableOffer(addrs)
 		? { offers: offersFor(host), key: offeredSetKey(addrs) }
 		: undefined
 	if (memo !== undefined) {
@@ -438,6 +475,13 @@ export function mergePeerAddresses(
 		log('peer-address-book:capped peer=%s offered=%d kept=%d',
 			peerId.toString().substring(0, 12), valid.length, MAX_MERGED_ADDRS_PER_PEER)
 	}
+	// NOTE: the memo keys the set order-independently but this truncation is order-DEPENDENT, so an
+	// offer longer than the cap, re-arriving as the same set in a different order, is skipped even
+	// though it would have merged a different eight. Harmless at present — an honest offer is a
+	// cohort member's publishable set (connection addresses first, then peerStore, always that
+	// order), single digits in a real deployment, so the cap never bites on one. If offers do start
+	// exceeding MAX_MERGED_ADDRS_PER_PEER, key the memo on the truncated list instead, which costs
+	// the validation parse the skip currently saves.
 	const multiaddrs = valid.slice(0, MAX_MERGED_ADDRS_PER_PEER).map(a => multiaddr(a))
 
 	log('peer-address-book:merge peer=%s addrs=%d', peerId.toString().substring(0, 12), multiaddrs.length)

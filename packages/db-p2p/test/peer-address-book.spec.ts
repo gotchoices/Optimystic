@@ -14,7 +14,7 @@ import type { Multiaddr } from '@multiformats/multiaddr';
 import { CID } from 'multiformats/cid';
 import * as Digest from 'multiformats/hashes/digest';
 import { base58btc } from 'multiformats/bases/base58';
-import { classifySelfDialability, mergePeerAddresses, mergeRecordPeerAddresses, publishableAddrsForPeer, publishableConnectionAddr, routesThroughRelay, unionPublishableAddrs, validMultiaddrStrings, MAX_MERGED_ADDRS_PER_PEER, MAX_LEARNED_PEERS_PER_RECORD, MERGED_ADDRS_MEMO_MAX_OFFERED, MERGED_ADDRS_TTL_MS, type PeerAddressBookHost, type SelfDialability } from '../src/peer-address-book.js';
+import { classifySelfDialability, mergePeerAddresses, mergeRecordPeerAddresses, publishableAddrsForPeer, publishableConnectionAddr, routesThroughRelay, unionPublishableAddrs, validMultiaddrStrings, MAX_MERGED_ADDRS_PER_PEER, MAX_LEARNED_PEERS_PER_RECORD, MERGED_ADDRS_MEMO_MAX_CHARS, MERGED_ADDRS_MEMO_MAX_OFFERED, MERGED_ADDRS_TTL_MS, type PeerAddressBookHost, type SelfDialability } from '../src/peer-address-book.js';
 
 const makePeerId = async (): Promise<PeerId> => peerIdFromPrivateKey(await generateKeyPair('Ed25519'));
 
@@ -550,6 +550,23 @@ describe('peer-address-book', () => {
 			// so above the bound this behaves exactly as it did before the memo existed — otherwise
 			// one record decides how much address text a node holds.
 			expect(merged).to.have.length(2);
+		});
+
+		it(`never remembers an offer whose address text passes MERGED_ADDRS_MEMO_MAX_CHARS (${MERGED_ADDRS_MEMO_MAX_CHARS})`, async () => {
+			const self = await makePeerId();
+			const other = await makePeerId();
+			const { host, merged } = makeHost(self);
+			const { log } = makeLog();
+			// Few enough entries to pass the count bound, and only one of them has to parse for the
+			// offer to be dispatched and therefore remembered — which is why the entry count alone
+			// bounds nothing: no cap anywhere limits how long one offered string may be, and an
+			// 8 MiB cluster frame carries 64 peers' worth of them.
+			const offered = [addrs(1)[0]!, 'x'.repeat(MERGED_ADDRS_MEMO_MAX_CHARS)];
+
+			mergePeerAddresses(host, other, offered, log);
+			mergePeerAddresses(host, other, offered, log);
+
+			expect(merged, 'an offer too large to hold must behave as it did before the memo').to.have.length(2);
 		});
 
 		it('keeps one memo per host, so one node cannot answer for another', async () => {
