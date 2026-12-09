@@ -76,15 +76,28 @@ export interface PeerAddressBookHost {
 		 * resolves nothing, and TypeScript cannot say "unknown, but read `addresses` off it when it
 		 * is there". {@link storedAddressesOf} is where that reading is attempted, and where a
 		 * resolution carrying no address list means *no information* rather than no addresses held.
+		 *
+		 * Both of libp2p's address channels, because this module writes through both: `multiaddrs`
+		 * for an address carried to us by a message, which has no signed peer record behind it and
+		 * so is uncertified by construction, and `addresses` for the second write of
+		 * {@link restampStoredAddresses}, which puts entries back exactly as they were stored and
+		 * must therefore be able to say `isCertified`. `@libp2p/peer-store` takes both on a merge
+		 * (`toPeerPB` pushes `data.multiaddrs` as uncertified entries, then `data.addresses`), so
+		 * for an uncertified address the two are the same write spelled two ways.
 		 */
-		merge?: (id: PeerId, data: { multiaddrs: Multiaddr[] }) => Promise<unknown>
+		merge?: (id: PeerId, data: { multiaddrs?: Multiaddr[], addresses?: StoredAddress[] }) => Promise<unknown>
 		/**
-		 * Replaces the stored address list outright — the half of {@link restoreAgedOutAddresses}
+		 * Replaces the stored address list outright — the half of {@link restampStoredAddresses}
 		 * that gets an aged-out entry out of the stored record. Optional like the rest of this
-		 * slice: a host without it merges and skips the repair.
+		 * slice: a host without it merges and skips both the repair and the refresh.
 		 */
 		patch?: (id: PeerId, data: { addresses: StoredAddress[] }) => Promise<unknown>
-		get?: (id: PeerId) => Promise<{ addresses?: Array<{ multiaddr: Multiaddr }> }>
+		/**
+		 * `isCertified` is optional here because only one reader needs it —
+		 * {@link refreshStoredAddresses}, which writes the entries it reads straight back and must
+		 * not invent or drop the flag. Every other reader wants the addresses alone.
+		 */
+		get?: (id: PeerId) => Promise<{ addresses?: Array<{ multiaddr: Multiaddr, isCertified?: boolean }> }>
 	}
 }
 
@@ -627,16 +640,16 @@ function claimRepairWindow(offers: LruMap<string, MergedOffer>, peerKey: string,
 }
 
 /**
- * Make addresses the peer store has aged out usable again: take them out of the stored record, then
- * write them back.
+ * The one place that knows how to give a stored address a fresh timestamp: take the record's
+ * addresses out of storage, then write back the ones that should carry the current time.
  *
  * A workaround over `@libp2p/peer-store` **12.0.35** — the version libp2p 3.5.4 requires, read as
  * vendored under `packages/db-p2p/node_modules` — written so that retiring it is a deletion rather
  * than an investigation. What it works around: `pbToPeer` filters a record's addresses on every read
  * by `observed > Date.now() - maxAddressAge` (one hour by default), and `toPeerPB` stamps each
  * address it writes with the `observed` it finds for those same address *bytes* in the raw stored
- * protobuf — which still holds the expired entry carrying its original stamp. So re-writing an
- * address the store has aged out re-writes the very stamp that hides it, by `merge` or by `patch`
+ * protobuf — which still holds an already-expired entry carrying its original stamp. So re-writing
+ * an address the store has aged out re-writes the very stamp that hides it, by `merge` or by `patch`
  * alike, and the address is unreadable for good; nor does the entry get cleaned up, since `touch`
  * keeps expired addresses and a record whose addresses keep being re-offered never ages out.
  * `tickets/blocked/libp2p-cannot-restore-an-address-it-aged-out.md` carries the upstream report and
@@ -645,28 +658,64 @@ function claimRepairWindow(offers: LruMap<string, MergedOffer>, peerKey: string,
  * The one way out through the public API is to make the stored record *not contain* the address, so
  * the stamp lookup misses and falls back to `Date.now()`:
  *
- * - `patch(peerId, { addresses: live })` — the live set the write just reported — replaces the
- *   stored list outright, so every aged-out entry leaves storage. The live ones go back carrying
- *   their own original stamps, since those bytes are still in the record the patch reads. So the
- *   repair **never removes a readable address**, and never extends one's life either: each goes on
- *   ageing on its own schedule rather than being pinned alive by a sibling's repair. A `patch`
- *   replaces only the fields its `data` names, leaving protocols, metadata, tags and the signed
- *   envelope untouched.
- * - `merge(peerId, { multiaddrs })` then writes the offered list back, now stamped `Date.now()`.
+ * - `patch(peerId, { addresses: keep })` replaces the stored list outright, so every entry absent
+ *   from `keep` leaves storage. The kept ones go back carrying their own original stamps, since
+ *   those bytes are still in the record the patch reads — so a kept address is neither removed nor
+ *   granted a longer life, and goes on ageing on its own schedule. A `patch` replaces only the
+ *   fields its `data` names, leaving protocols, metadata, tags and the signed envelope untouched.
+ * - `merge(peerId, { addresses: restamp })` then writes `restamp` back, now stamped `Date.now()`.
+ *   A `merge` rather than a second `patch` deliberately: it joins with whatever the record holds at
+ *   that moment, so an address a concurrent writer adds between the two writes survives, where a
+ *   patch of `keep ∪ restamp` would replace it away. That narrows (it cannot close — see below) the
+ *   lost-write window to the gap between the caller's read and the `patch`.
+ *
+ * The two sets overlap freely: a `restamp` entry that is also in `keep` is deduped by the store
+ * (`dedupeFilterAndSortAddresses` keeps the first occurrence's `isCertified`, and `keep` is written
+ * first), so it simply ends up re-stamped.
+ *
+ * Resolves to what the `merge` reported back — the post-write record, filtered by the ageing rule —
+ * so a caller can check what actually landed. A host whose peerStore cannot do both writes resolves
+ * `undefined` without writing; both callers here check that themselves, because both have their own
+ * success to log.
+ *
+ * NOTE: accepted tradeoff — the caller's `keep` set was read before the `patch` takes the peer's
+ * write lock, so an address another writer added in between is replaced away. The peer store offers
+ * a caller no compare-and-set, so the window cannot be closed from here, only kept narrow — one
+ * read immediately followed by the `patch`, and the `merge` above chosen so the *second* write
+ * clobbers nothing. Weighed and kept because the alternative is the bug: without the rewrite an
+ * address nothing re-offers lapses after an hour and is gone for good. The writer that matters is
+ * identify, which has the same property (`@libp2p/identify`'s `utils.ts` does
+ * `peerStore.patch(remotePeer, peer)` with a whole address list) and which writes once per
+ * connection and on each identify-push; a dropped address comes back on the next push, reconnect,
+ * or cluster record carrying it. Revisit if the peer store ever gains a conditional write.
+ */
+export async function restampStoredAddresses(
+	host: PeerAddressBookHost,
+	peerId: PeerId,
+	keep: readonly StoredAddress[],
+	restamp: readonly StoredAddress[]
+): Promise<unknown> {
+	const store = host.peerStore
+	const patch = store?.patch
+	const merge = store?.merge
+	if (typeof patch !== 'function' || typeof merge !== 'function') return undefined
+	await patch.call(store, peerId, { addresses: [...keep] })
+	return await merge.call(store, peerId, { addresses: [...restamp] })
+}
+
+/**
+ * Make addresses the peer store has aged out of a record usable again, on the offer that reported
+ * them missing: {@link restampStoredAddresses} keeping the addresses the record still holds and
+ * re-stamping the offered ones.
  *
  * `multiaddrs` is the same validated, truncated list the merge above dispatched — no second parse,
  * no address from the wire that {@link parseCarriableMultiaddrs} has not seen, and no path around
- * {@link MAX_MERGED_ADDRS_PER_PEER}.
+ * {@link MAX_MERGED_ADDRS_PER_PEER}. It is re-stamped as uncertified, which is what offering it
+ * through libp2p's `multiaddrs` channel already said: an address carried by a message has no signed
+ * peer record behind it.
  *
- * NOTE: `live` was read before the `patch` takes the peer's write lock, so an address another writer
- * adds in between is replaced away by it. The peer store offers a caller no compare-and-set, so the
- * window cannot be closed from here, only kept narrow: it opens at most once per peer per
- * {@link MERGED_ADDRS_TTL_MS}, and only for a peer whose offered address just failed to land. A
- * dropped address comes back on the next offer carrying it — except from the one writer that offers
- * nothing twice, identify, which writes a connected peer's addresses once per connection. Revisit if
- * this sequence starts running on a schedule rather than on a failed offer (the periodic refresh the
- * `a-connected-peers-address-does-not-lapse` ticket asks for is exactly that): a pass over every
- * connected peer opens the window against identify's writes far more often than this caller does.
+ * Bounded to one repair per peer per {@link MERGED_ADDRS_TTL_MS} by {@link claimRepairWindow}, which
+ * the caller claims before calling.
  */
 async function restoreAgedOutAddresses(
 	host: PeerAddressBookHost,
@@ -677,14 +726,11 @@ async function restoreAgedOutAddresses(
 	log: AddressLog,
 	forget: () => void
 ): Promise<void> {
-	const patch = host.peerStore?.patch
-	const merge = host.peerStore?.merge
-	if (typeof patch !== 'function' || typeof merge !== 'function') return
 	const short = peerKey.substring(0, 12)
 	let resolved: unknown
 	try {
-		await patch.call(host.peerStore, peerId, { addresses: live })
-		resolved = await merge.call(host.peerStore, peerId, { multiaddrs })
+		resolved = await restampStoredAddresses(host, peerId, live,
+			multiaddrs.map(multiaddr => ({ multiaddr, isCertified: false })))
 	} catch (err) {
 		// A repair that did not land taught the store nothing, so the memo must not go on
 		// suppressing this set for a TTL on the strength of a failed write.
@@ -838,4 +884,145 @@ export function mergeRecordPeerAddresses(
 		}
 		sink(pid, addrs)
 	}
+}
+
+/**
+ * How often {@link refreshConnectedPeerAddresses} re-stamps the stored addresses of each peer this
+ * node is connected to.
+ *
+ * Twenty minutes against `@libp2p/peer-store`'s one-hour default `maxAddressAge`, so every address
+ * is re-stamped roughly three times over before it could lapse and a missed tick (a tick whose
+ * writes all reject, say) costs nothing.
+ *
+ * **Coupled to `maxAddressAge`, which this module cannot read.** libp2p exposes no accessor for it,
+ * and an embedder may lower it through `peerStore: { maxAddressAge }` on the libp2p init. An
+ * embedder who lowers it below this interval gives up the guarantee: a connected peer's addresses
+ * can then lapse for up to one interval, and the only ones that come back are the ones some other
+ * node keeps telling us about (`restoreAgedOutAddresses` repairs those on the next offer) — an
+ * address learned from a peer's own `identify`, which nothing re-offers, stays unreadable until its
+ * next identify-push or reconnect. Lower this constant alongside `maxAddressAge` if you do that.
+ */
+export const CONNECTED_ADDRS_REFRESH_INTERVAL_MS = 20 * 60_000
+
+/**
+ * Re-stamp every address the peer store holds for `peerId`, so none of them ages out while we are
+ * still connected to the peer. Answers whether it rewrote anything.
+ *
+ * This is prevention, not repair, and it is the only remedy available for the addresses it covers.
+ * {@link restoreAgedOutAddresses} can bring back an address some other node keeps telling us about,
+ * because the offer that fails to land is itself the detection. Nothing tells us a *reservation
+ * client's* circuit address: the client dialed us, so the connection is inbound and its `remoteAddr`
+ * is the far side's ephemeral source socket rather than anything publishable; we are the node others
+ * learn that address *from*, so no cluster record or redirect payload carries it back to us; and a
+ * reconnect does not refresh it either, since identify writes the same unchanged bytes (whose stamp
+ * `toPeerPB` then preserves) and `consumePeerRecord` rejects a signed record whose `seqNumber` has
+ * not advanced. Once the stored stamp lapses, only the raw protobuf still holds the address text and
+ * no public API reads that — so the stamp has to be refreshed *before* it lapses.
+ *
+ * An open connection is no exemption: 12.0.35's `markConnected` keeps a *record* from being deleted,
+ * while the `observed` filter in `pbToPeer` is per address and has no connection arm.
+ *
+ * Keeps nothing and re-stamps everything, carrying each entry's `isCertified` through unchanged, so
+ * a certified address does not quietly become uncertified (which would re-order this node's dial
+ * attempts: libp2p's `address-sorter` tries certified addresses first).
+ *
+ * Costs, per peer per call: one peerStore read and two writes, each of which dispatches a
+ * `peer:update` that drops the peer's entry from `PeerRecordCache` (`network/peer-record-cache.ts`),
+ * so the next membership lookup for that peer re-reads its record. That cache already drops an entry
+ * once a minute for exactly this kind of unreported change, so a drop every twenty minutes adds
+ * nothing measurable.
+ *
+ * Errors are contained here rather than raised: a failed refresh costs a lapse an hour later, never
+ * a caller's failure, and the caller is a timer.
+ *
+ * NOTE: accepted tradeoff — because this caller keeps nothing, the record holds NO addresses between
+ * {@link restampStoredAddresses}'s two writes, so a `findCluster` assembly landing in that window
+ * publishes this peer with no address and logs one spurious `findCluster:addressless-members`.
+ * Weighed and kept: the window is two awaits on a local datastore once per peer per
+ * {@link CONNECTED_ADDRS_REFRESH_INTERVAL_MS}, the next assembly corrects it, and an addressless
+ * member is admitted rather than dropped. The fallback, if it ever matters, is to refresh in two
+ * halves — keep `[a0]` and re-stamp the rest, then keep the rest and re-stamp `[a0]` — which is four
+ * writes and never empty for a peer holding more than one address. Revisit if that log line actually
+ * shows up.
+ */
+export async function refreshStoredAddresses(host: PeerAddressBookHost, peerId: PeerId, log: AddressLog): Promise<boolean> {
+	const store = host.peerStore
+	const get = store?.get
+	const merge = store?.merge
+	if (typeof get !== 'function' || typeof store?.patch !== 'function' || typeof merge !== 'function') return false
+	const short = peerId.toString().substring(0, 12)
+	let live: StoredAddress[] | undefined
+	try {
+		// Read immediately before the write, with nothing awaited in between: the gap between this
+		// read and the `patch` is the lost-write window documented on {@link restampStoredAddresses}.
+		live = storedAddressesOf(await get.call(store, peerId))
+	} catch (err) {
+		// A connected peer with no record at all is odd but not this function's problem to solve:
+		// identify writes one, and the next tick will find it.
+		log('peer-address-book:peerstore-miss peer=%s %o', short, err)
+		return false
+	}
+	// `undefined` is "cannot tell" (see {@link storedAddressesOf}), and an empty list is a record
+	// holding nothing. Neither has an address to re-stamp.
+	//
+	// A CONNECTED peer reading addressless is the third site of this root cause and is NOT closed
+	// here: its record may still hold expired bytes that keep the peer permanently unrestorable,
+	// which needs eviction plus a way to get the address written again. See
+	// `tickets/fix/2.2-bug-a-returning-peers-address-is-never-usable-again.md`.
+	if (live === undefined || live.length === 0) return false
+	try {
+		await restampStoredAddresses(host, peerId, [], live)
+	} catch (err) {
+		log('WARN: peer-store address refresh failed peer=%s %o', short, err)
+		// Because this caller keeps nothing, a sequence that fails BETWEEN its two writes leaves the
+		// record addressless — and for the addresses this pass exists to protect, nothing would ever
+		// put them back. So one plain write-back, which is not the remove-then-rewrite trick and does
+		// not need it: against an emptied record the bytes are gone, so these stamp fresh, and
+		// against a record the failed `patch` never touched it is a no-op that preserves their
+		// stamps. One attempt, then give up to the next tick: a store rejecting writes will reject
+		// this one too, and the addresses are still readable until the hour runs out.
+		try {
+			await merge.call(store, peerId, { addresses: [...live] })
+		} catch (retryErr) {
+			// The one line that says a connected peer may now be holding no address at all.
+			log('WARN: peer-store address write-back failed peer=%s %o', short, retryErr)
+		}
+		return false
+	}
+	log('peer-address-book:refreshed peer=%s addrs=%d', short, live.length)
+	return true
+}
+
+/**
+ * Re-stamp the stored addresses of every peer `connections` names, once each — one tick of the
+ * periodic pass {@link CONNECTED_ADDRS_REFRESH_INTERVAL_MS} drives. Answers how many peers were
+ * rewritten.
+ *
+ * Connected peers and no others, which is the whole of the scope decision. A connected peer's
+ * addresses are the ones this node publishes on that peer's behalf (`publishableAddrsForPeer`) and
+ * the ones no other node will ever teach it, so their currency is this node's responsibility. An
+ * address held for a peer we are neither connected to nor being told about has no claim to currency:
+ * letting that one age out is libp2p's design working as intended, and keeping it alive forever would
+ * mean dialing addresses from days ago.
+ *
+ * Sequentially, not with `Promise.all`: each peer costs three datastore operations under that peer's
+ * own lock, nothing downstream waits on this pass, and a cohort's worth of concurrent peer-store
+ * writes is exactly the kind of burst that shows up on a phone. Never rejects — see
+ * {@link refreshStoredAddresses}.
+ */
+export async function refreshConnectedPeerAddresses(
+	host: PeerAddressBookHost,
+	connections: readonly { remotePeer: PeerId }[],
+	log: AddressLog
+): Promise<number> {
+	const seen = new Set<string>()
+	let refreshed = 0
+	for (const conn of connections) {
+		const peerId = conn.remotePeer
+		// Several connections to one peer are ordinary (a direct dial plus a circuit, say); its
+		// record is one record.
+		if (peerId === undefined || !seen.add(peerId.toString())) continue
+		if (await refreshStoredAddresses(host, peerId, log)) refreshed += 1
+	}
+	return refreshed
 }

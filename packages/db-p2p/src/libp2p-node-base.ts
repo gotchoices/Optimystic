@@ -54,7 +54,8 @@ import { assertConnectionCount, DEFAULT_MAX_CONNECTIONS, type Libp2pConnectionLi
 import { createCommitCertStore, makeClusterCommitCertExtractor, type CommitCertStore } from './cluster/commit-cert.js';
 import { coordinatorRepo } from './repo/coordinator-repo.js';
 import { Libp2pKeyPeerNetwork, type BootstrapContactOptions, type NetworkStatePersistence } from './libp2p-key-network.js';
-import { mergePeerAddresses, publishableAddrsForPeer, type AddressLog } from './peer-address-book.js';
+import { mergePeerAddresses, publishableAddrsForPeer, refreshConnectedPeerAddresses, CONNECTED_ADDRS_REFRESH_INTERVAL_MS, type AddressLog } from './peer-address-book.js';
+import { unrefTimer } from './unref-timer.js';
 import type { OptimysticClientNode, OptimysticClientNodeAttachments, OptimysticNode, OptimysticNodeAttachments, OptimysticNodeAttachmentsBase } from './optimystic-node.js';
 import { ClusterClient } from './cluster/client.js';
 import type { IRepo, ICluster, ITransactionValidator, BlockId, ActionRev, IBlockChangeNotifier, BlobDigest, BlobRef, BlobScope } from '@optimystic/db-core';
@@ -1944,6 +1945,37 @@ export async function createLibp2pNodeBase(
 				}
 			};
 			await relaySupervisors.awaitFirstDrives();
+		}
+
+		// Keep the stored addresses of every connected peer from ageing out from under us. libp2p
+		// hides an address an hour after it was FIRST written and preserves that original stamp
+		// through every later write of the same address, so an address nothing re-offers — a
+		// reservation client's circuit address, which this node learned once from that client's own
+		// identify and which no cluster record carries back to us — lapses while the connection is
+		// still open and cannot be restored afterwards (`restampStoredAddresses` in
+		// `peer-address-book.ts` has the whole mechanism, and the scope decision).
+		//
+		// Off the startup critical path deliberately: a failed refresh costs a lapse an hour later,
+		// never a failed start, so the first tick is one interval away and nothing here is awaited.
+		const addressRefreshLog = createLogger('peer-address-book', node.peerId.toString());
+		// Unref'd: address maintenance must never be the reason a host process (or a test run that
+		// forgot to stop a node) stays alive. Open transports are what keep a live node's loop busy.
+		const addressRefreshInterval = unrefTimer(setInterval(() => {
+			// `refreshConnectedPeerAddresses` contains its own per-peer failures, so this `.catch` is
+			// for the unexpected only — but it must be here regardless: an async interval callback
+			// that rejects is an unhandled rejection, process-fatal on Node >= 15.
+			void refreshConnectedPeerAddresses(node, node.getConnections(), addressRefreshLog)
+				.catch((err: unknown) => { addressRefreshLog('WARN: connected-peer address refresh tick failed %o', err); });
+		}, CONNECTED_ADDRS_REFRESH_INTERVAL_MS));
+		// Braced only to keep `previousStop` out of this function's scope, the way every other stop
+		// wrapper here gets it from the `if` it sits in. Composes with them: each calls its own
+		// captured previous stop.
+		{
+			const previousStop = node.stop.bind(node);
+			node.stop = async () => {
+				clearInterval(addressRefreshInterval);
+				await previousStop();
+			};
 		}
 
 		// Initialize peer reputation service

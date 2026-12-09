@@ -27,8 +27,10 @@ function makeHost(self: PeerId, mergeResult: () => Promise<unknown> = async () =
 	const host: PeerAddressBookHost = {
 		peerId: self,
 		peerStore: {
-			merge: async (id: PeerId, data: { multiaddrs: Multiaddr[] }) => {
-				merged.push({ id, multiaddrs: data.multiaddrs });
+			// `multiaddrs` is the only channel this host can see an offer arrive on: it answers no
+			// `patch`, so nothing here ever reaches the `addresses` channel the re-stamp writes use.
+			merge: async (id: PeerId, data: { multiaddrs?: Multiaddr[] }) => {
+				merged.push({ id, multiaddrs: data.multiaddrs ?? [] });
 				return await mergeResult();
 			}
 		}
@@ -639,8 +641,10 @@ describe('peer-address-book', () => {
 			const host: PeerAddressBookHost = {
 				peerId: self,
 				peerStore: {
-					merge: async (_id: PeerId, data: { multiaddrs: Multiaddr[] }) => {
-						merged.push(data.multiaddrs);
+					// Both channels, as a real peer store takes them: an offer arrives as `multiaddrs`,
+					// and the re-stamping half of the repair as whole `addresses` entries.
+					merge: async (_id: PeerId, data: { multiaddrs?: Multiaddr[], addresses?: Array<{ multiaddr: Multiaddr }> }) => {
+						merged.push(data.multiaddrs ?? (data.addresses ?? []).map(a => a.multiaddr));
 						return { addresses: holds().map(multiaddr => ({ multiaddr, isCertified: false })) };
 					},
 					patch: async (_id: PeerId, data: { addresses: Array<{ multiaddr: Multiaddr }> }) => {
