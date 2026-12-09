@@ -105,12 +105,18 @@ describe('A delete reports the row it removed', function () {
 				]);
 			});
 
-			// The source scan yields the child, which deleting the parent has removed by then.
-			it('a delete selecting both ends of a self-referencing cascade reports only the row it reached first', async () => {
+			// The source scan yields the child too, and the parent's cascade has not reached it yet:
+			// Quereus runs a statement's cascading foreign-key actions once at the end of the statement
+			// rather than once per row, so the child is still there when the delete reaches it and is
+			// credited like any other removed row (`flushFkActionBatch` in
+			// `@quereus/quereus/src/runtime/fk-statement-batch.ts`; the engine's own
+			// `41-fk-cascade-conflict-and-self-ref.sqllogic` pins the same answer). Before the engine
+			// batched them, the cascade removed the child first and only the parent was reported.
+			it('a delete selecting both ends of a self-referencing cascade reports both rows', async () => {
 				const db = await openDb();
 				await db.exec(`create table T (id integer primary key, pid integer null references T(id) on delete cascade) ${usingClause('t')}`);
 				await db.exec('insert into T (id, pid) values (1, null), (2, 1), (3, null)');
-				expect(await queryAll(db, 'delete from T where id in (1, 2) returning id')).to.deep.equal([{ id: 1 }]);
+				expect(await queryAll(db, 'delete from T where id in (1, 2) returning id')).to.deep.equal([{ id: 1 }, { id: 2 }]);
 				expect(await queryAll(db, 'select id from T')).to.deep.equal([{ id: 3 }]);
 			});
 

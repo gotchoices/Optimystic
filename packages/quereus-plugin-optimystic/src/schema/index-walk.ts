@@ -115,7 +115,7 @@ function pinnedColumns(filters: readonly PredicateConstraint[], tableInfo: Table
 		if (!filter.usable || filter.runtimeSet || isMultiValueEquality(filter) || equalitySeekKeyCount(filter) !== 1) continue;
 		const column = tableInfo.columns[filter.columnIndex];
 		if (column === undefined || !indexSeekCanBeTrusted(column, column.collation)) continue;
-		if (equalityServesKeyColumn(filter, column)) pinned.add(filter.columnIndex);
+		if (equalityServesKeyColumn(filter, { index: filter.columnIndex, collation: column.collation })) pinned.add(filter.columnIndex);
 	}
 	return pinned;
 }

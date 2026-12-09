@@ -135,7 +135,19 @@ export interface StoredTableSchema {
 	mutationContext?: StoredMutationContextVar[];
 	/** Table-level `with tags (…)`. */
 	tags?: Record<string, SqlValue>;
-	/** `TableSchema.synthesizedPrimaryKey`: the key is the all-columns fallback, not a declared one. */
+	/**
+	 * Whether the table's primary key was the all-columns fallback rather than a declared one, as
+	 * `TableSchema.synthesizedPrimaryKey` reported it. **Nothing reads it back into a live schema**:
+	 * Quereus 6.0.0 deleted that field, having found the fallback key indistinguishable from the same
+	 * key written out — same definition, same canonical DDL, and it rehydrates as a declared key
+	 * (`findPKDefinition` in `@quereus/quereus/src/schema/table.ts`). The slot is kept, and
+	 * {@link SchemaManager.tableSchemaToStored} keeps writing the `false` every released build wrote
+	 * for a declared key, so a schema persisted before the engine retired the distinction compares
+	 * byte-equal against a fresh candidate and `schemasEqual` keeps its no-write short-circuit — the
+	 * same discipline as `primaryKeyDefaultConflict`. A table declared with NO primary key persisted
+	 * `true` here, so the first initialization after the upgrade rewrites its schema once; nothing
+	 * else changes, since no code on either side of the write consults the value.
+	 */
 	synthesizedPrimaryKey?: boolean;
 	/**
 	 * `TableSchema.generatedColumnDependencies` as `[generated column, columns its
@@ -1913,7 +1925,6 @@ export class SchemaManager {
 			columnIndexMap: buildColumnIndexMap(columns),
 			primaryKeyDefinition,
 			primaryKeyDefaultConflict: stored.primaryKeyDefaultConflict,
-			synthesizedPrimaryKey: stored.synthesizedPrimaryKey,
 			checkConstraints: (stored.checkConstraints ?? []).map(check => this.storedToCheckConstraint(check)),
 			foreignKeys: stored.foreignKeys?.map(fk => this.storedToForeignKey(fk)),
 			vtabModule,
@@ -2083,7 +2094,9 @@ export class SchemaManager {
 			}))),
 			// Every key below this one is placed after `tags` by withTableTagsPlaced as well.
 			tags: copyTags(schema.tags),
-			synthesizedPrimaryKey: schema.synthesizedPrimaryKey,
+			// Pinned, not read off `schema`: the engine no longer carries the distinction, and this
+			// is what every released build persisted for a declared key (see the field's docs).
+			synthesizedPrimaryKey: false,
 			generatedColumnDependencies: nonEmpty(generatedColumnDependencies),
 			generatedColumnTopoOrder: nonEmpty(schema.generatedColumnTopoOrder),
 		});

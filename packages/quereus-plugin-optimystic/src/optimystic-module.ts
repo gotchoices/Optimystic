@@ -7610,7 +7610,8 @@ export class OptimysticModule implements VirtualTableModule<VirtualTable, Optimy
         // refine (`id = 'x' collate nocase`), is a plain scan with a residual, not a cheaper partial
         // match — priced as one, it would beat the walk of another index that serves the ordering.
         const column = tableInfo.columns[filter.columnIndex];
-        if (column === undefined || !seekCanBeTrusted(column, column.collation) || !equalityServesKeyColumn(filter, column)) continue;
+        if (column === undefined || !seekCanBeTrusted(column, column.collation)
+          || !equalityServesKeyColumn(filter, { index: filter.columnIndex, collation: column.collation })) continue;
         // Partial PK match - don't mark as handled, let Quereus apply the filter
         // but still estimate reduced selectivity for cost calculation
         const partialPkCost = tableRowCount * 0.3;
