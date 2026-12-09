@@ -8,21 +8,22 @@
  * writes with the `observed` it finds for those same address *bytes* in the raw stored protobuf —
  * which still holds the expired entry with its original stamp. So re-offering the address, which is
  * this stack's whole remedy for a lost address (it registers no peer routing, so nothing else can
- * re-fetch one), silently does nothing, and a peer reachable only that way is undialable for good
- * while every log still reads healthy. Read on `@libp2p/peer-store` 12.0.35, the version libp2p
- * 3.5.4 requires; `tickets/blocked/libp2p-cannot-restore-an-address-it-aged-out.md` carries the
- * upstream report.
+ * re-fetch one), silently does nothing, and a peer reachable only that way is undialable for as long
+ * as re-offering is the only write its record gets, while every log still reads healthy. Read on
+ * `@libp2p/peer-store` 12.0.35, the version libp2p 3.5.4 requires;
+ * `tickets/blocked/libp2p-cannot-restore-an-address-it-aged-out.md` carries the upstream report.
  *
  * The other half of the same mechanism, and the reason that premise is narrower than "aged out means
  * gone for good": `toPeerPB` rebuilds a record from the addresses `pbToPeer` reported, which have
- * already had every lapsed entry filtered out — so a write that does not name a lapsed address drops
- * it from storage altogether, and the stamp lookup then has nothing to find. As one rule: **a lapsed
- * address survives in storage only until the next write that does not name it, and the one write
- * that cannot restore it is a write that does.** Which is why a peer that lapses while away comes
- * back on its own when it reconnects, with nothing of ours involved: libp2p's
- * `Connection.recordProtocol` merges a protocol on the first stream negotiated over the new
- * connection, evicting the lapsed bytes before identify's own `patch` writes the addresses back and
- * stamps them afresh.
+ * already had every lapsed entry filtered out — so a write that rebuilds the record without naming a
+ * lapsed address drops it from storage altogether, and the stamp lookup then has nothing to find. As
+ * one rule: **a lapsed address survives in storage only until the next `merge`, `patch` or `save`
+ * that does not name it, and the one write that cannot restore it is a write that does.** (`touch`,
+ * which is how libp2p stamps a record at disconnect, rebuilds nothing and so evicts nothing.) Which
+ * is why a peer that lapses while away comes back on its own when it reconnects, with nothing of
+ * ours involved: libp2p's `Connection.recordProtocol` merges a protocol on the first stream
+ * negotiated over the new connection, evicting the lapsed bytes before identify's own `patch` writes
+ * the addresses back and stamps them afresh.
  *
  * All of those are deliberately assertions about libp2p rather than about db-p2p. If a future libp2p
  * stops ageing a re-offered address out — or starts restoring one — the middle assertion here fails

@@ -665,11 +665,14 @@ function canRestampAddresses(host: PeerAddressBookHost): boolean {
  *
  * The complement of that is what gives this primitive its shape: `toPeerPB` rebuilds the record from
  * the addresses `pbToPeer` *reported*, which have had every lapsed entry filtered out already — so
- * any write that does not name a lapsed address drops it from storage, leaving no stamp for a later
- * write of that address to inherit. One rule, both halves: a lapsed address survives in storage only
- * until the next write that does not name it, and the one write that cannot restore it is a write
- * that does. Hence remove first and rewrite second, below — and hence, too, a peer that lapsed while
- * away needs nothing from us when it reconnects (see {@link refreshStoredAddresses}).
+ * any write that goes through it and does not name a lapsed address drops that address from storage,
+ * leaving no stamp for a later write of it to inherit. One rule, both halves: a lapsed address
+ * survives in storage only until the next `merge`, `patch` or `save` that does not name it, and the
+ * one write that cannot restore it is a write that does. `touch` is the exception, and the reason the
+ * paragraph above still holds: it re-encodes the stored protobuf as it stands, so the stamp libp2p
+ * writes through it at disconnect evicts nothing. Hence remove first and rewrite second, below — and
+ * hence, too, a peer that lapsed while away needs nothing from us when it reconnects (see
+ * {@link refreshStoredAddresses}).
  * `tickets/blocked/libp2p-cannot-restore-an-address-it-aged-out.md` carries the upstream report and
  * says how to retire this when a fix ships.
  *
@@ -701,8 +704,9 @@ function canRestampAddresses(host: PeerAddressBookHost): boolean {
  * a caller no compare-and-set, so the window cannot be closed from here, only kept narrow — one
  * read immediately followed by the `patch`, and the `merge` above chosen so the *second* write
  * clobbers nothing. Weighed and kept because the alternative is the bug: without the rewrite an
- * address nothing re-offers lapses after an hour and is gone for good. The writer that matters is
- * identify, which has the same property (`@libp2p/identify`'s `utils.ts` does
+ * address nothing re-offers lapses after an hour and stays unreadable until some write of that
+ * record does not name it — for a reservation client's circuit address, not until it reconnects. The
+ * writer that matters is identify, which has the same property (`@libp2p/identify`'s `utils.ts` does
  * `peerStore.patch(remotePeer, peer)` with a whole address list) and which writes once per
  * connection and on each identify-push; a dropped address comes back on the next push, reconnect,
  * or cluster record carrying it. Revisit if the peer store ever gains a conditional write.
@@ -934,9 +938,14 @@ export const CONNECTED_ADDRS_REFRESH_INTERVAL_MS = 20 * 60_000
  * inbound and its `remoteAddr` is the far side's ephemeral source socket rather than anything
  * publishable; and we are the node others learn that address *from*, so no cluster record or
  * redirect payload carries it back to us. So for as long as that one connection lasts — for a phone
- * parked on a relay, hours — every write touching the address is a re-offer of the same bytes, whose
- * stamp `toPeerPB` preserves, and once the stored stamp lapses only the raw protobuf still holds the
- * address text and no public API reads that. Hence refreshing the stamp *before* it lapses.
+ * parked on a relay, hours — the writes touching the address re-offer the same bytes, whose stamp
+ * `toPeerPB` preserves, and once the stored stamp lapses only the raw protobuf still holds the
+ * address text and no public API reads that. The one write on a live connection that would end a
+ * lapse is the *first* identify-push over it: its inbound stream negotiates a protocol this
+ * connection has not recorded yet, so `recordProtocol` evicts ahead of the push's own `patch`. But
+ * nothing makes a parked peer push, and a second push over the same connection negotiates nothing
+ * (see the note on the addressless early return below). Hence refreshing the stamp *before* it
+ * lapses.
  *
  * A reconnect does end the lapse, which is why this pass covers a connection's life and no more:
  * libp2p's own `Connection.recordProtocol` merges a protocol on the first stream negotiated over the
