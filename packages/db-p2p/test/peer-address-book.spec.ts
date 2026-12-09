@@ -10,11 +10,11 @@ import { expect } from 'chai';
 import { generateKeyPair } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import type { PeerId } from '@libp2p/interface';
-import type { Multiaddr } from '@multiformats/multiaddr';
+import { multiaddr, type Multiaddr } from '@multiformats/multiaddr';
 import { CID } from 'multiformats/cid';
 import * as Digest from 'multiformats/hashes/digest';
 import { base58btc } from 'multiformats/bases/base58';
-import { classifySelfDialability, mergePeerAddresses, mergeRecordPeerAddresses, publishableAddrsForPeer, publishableConnectionAddr, routesThroughRelay, unionPublishableAddrs, validMultiaddrStrings, MAX_MERGED_ADDRS_PER_PEER, MAX_LEARNED_PEERS_PER_RECORD, MERGED_ADDRS_MEMO_MAX_CHARS, MERGED_ADDRS_MEMO_MAX_OFFERED, MERGED_ADDRS_TTL_MS, type PeerAddressBookHost, type SelfDialability } from '../src/peer-address-book.js';
+import { classifySelfDialability, mergePeerAddresses, mergeRecordPeerAddresses, parseCarriableMultiaddrs, publishableAddrsForPeer, publishableConnectionAddr, routesThroughRelay, unionPublishableAddrs, MAX_MERGED_ADDRS_PER_PEER, MAX_LEARNED_PEERS_PER_RECORD, MERGED_ADDRS_MEMO_MAX_CHARS, MERGED_ADDRS_MEMO_MAX_OFFERED, MERGED_ADDRS_TTL_MS, type PeerAddressBookHost, type SelfDialability } from '../src/peer-address-book.js';
 
 const makePeerId = async (): Promise<PeerId> => peerIdFromPrivateKey(await generateKeyPair('Ed25519'));
 
@@ -50,23 +50,30 @@ const addrs = (n: number): string[] =>
 const flush = async (): Promise<void> => { await new Promise(resolve => setTimeout(resolve, 0)); };
 
 describe('peer-address-book', () => {
-	describe('validMultiaddrStrings', () => {
-		it('keeps parseable addresses and drops (with a WARN) the rest', () => {
+	describe('parseCarriableMultiaddrs', () => {
+		it('returns what it parsed, and drops (with a WARN) what is not an address', () => {
 			const { log, lines } = makeLog();
-			const kept = validMultiaddrStrings(['/ip4/127.0.0.1/tcp/4001', 'not-a-multiaddr', '/dns4/example.com/tcp/443/wss'], log);
-			expect(kept).to.deep.equal(['/ip4/127.0.0.1/tcp/4001', '/dns4/example.com/tcp/443/wss']);
-			expect(lines.filter(l => l.startsWith('WARN: invalid multiaddr'))).to.have.length(1);
+			// This is the ONE parse a string from the wire gets. Returning the parsed addresses
+			// rather than the strings is what lets every caller past it work in addresses without
+			// re-deriving them from text.
+			const kept = parseCarriableMultiaddrs(['/ip4/127.0.0.1/tcp/4001', 'not-a-multiaddr', '', '/dns4/example.com/tcp/443/wss'], log);
+			expect(kept.map(a => a.toString())).to.deep.equal(['/ip4/127.0.0.1/tcp/4001', '/dns4/example.com/tcp/443/wss']);
+			expect(lines.filter(l => l.startsWith('WARN: invalid multiaddr')), 'an unparseable entry').to.have.length(1);
+			// '' parses as the root multiaddr `/` and encodes to zero bytes — syntactically fine,
+			// addresses nothing, and would take a slot against the per-peer cap in every recipient.
+			expect(lines.filter(l => l.startsWith('WARN: multiaddr addresses nothing')), 'an entry addressing nothing').to.have.length(1);
 		});
 	});
 
 	/**
 	 * Ticket: findcluster-publishes-inbound-source-addresses (gotchoices/Optimystic#13).
 	 *
-	 * `validMultiaddrStrings` answers "may we CARRY this string"; this answers "may we HAND this
-	 * connection's address to a third party". The two differ on exactly one axis — direction —
-	 * because an inbound connection's `remoteAddr` is the far side's ephemeral source socket
-	 * rather than anything it listens on. Table-driven over the address forms that actually occur,
-	 * so a future edit cannot quietly reintroduce a permissive rule for one of them.
+	 * `parseCarriableMultiaddrs` answers "may we CARRY this wire string"; this answers "may we HAND
+	 * this connection's address to a third party". Validity is not this one's question — a
+	 * connection's `remoteAddr` is libp2p's own parsed address — so the two differ on exactly one
+	 * axis, direction, because an inbound connection's `remoteAddr` is the far side's ephemeral
+	 * source socket rather than anything it listens on. Table-driven over the address forms that
+	 * actually occur, so a future edit cannot quietly reintroduce a permissive rule for one of them.
 	 */
 	describe('publishableConnectionAddr', () => {
 		// `{RELAY}` / `{DIALER}` are substituted with freshly generated peer ids inside each case:
@@ -86,9 +93,6 @@ describe('peer-address-book', () => {
 			// reaches us through identify instead, so keeping it here would buy nothing and reintroduce the
 			// same class of bug one hop down. See the accepted-tradeoff NOTE on publishableConnectionAddr.
 			{ what: 'the composed address of a relayed connection they dialed', direction: 'inbound', addr: '/ip4/10.0.0.9/tcp/4001/p2p/{RELAY}/p2p-circuit/p2p/{DIALER}', publishable: false },
-			{ what: 'an outbound connection with an unparseable address', direction: 'outbound', addr: 'not-a-multiaddr', publishable: false },
-			// The empty string parses as the root multiaddr `/` and encodes to zero bytes.
-			{ what: 'an outbound connection with an empty address', direction: 'outbound', addr: '', publishable: false },
 			{ what: 'an outbound connection with no address at all', direction: 'outbound', addr: undefined, publishable: false },
 			// Real libp2p always sets `direction`; a stub that omits it must NOT inherit the old,
 			// permissive behavior by default.
@@ -100,12 +104,11 @@ describe('peer-address-book', () => {
 				const relay = await makePeerId();
 				const dialer = await makePeerId();
 				const addr = c.addr?.replace('{RELAY}', relay.toString()).replace('{DIALER}', dialer.toString());
-				const { log } = makeLog();
 				const conn = {
 					direction: c.direction,
-					...(addr === undefined ? {} : { remoteAddr: { toString: () => addr } })
+					...(addr === undefined ? {} : { remoteAddr: multiaddr(addr) })
 				};
-				expect(publishableConnectionAddr(conn, log)).to.equal(c.publishable ? addr : undefined);
+				expect(publishableConnectionAddr(conn)?.toString()).to.equal(c.publishable ? addr : undefined);
 			});
 		}
 	});
@@ -120,27 +123,24 @@ describe('peer-address-book', () => {
 	 * rule itself, rather than only through whichever service happens to call it: the ordering and
 	 * the peerStore failure mode are properties of the rule, and a caller-level test alone would
 	 * let a fifth caller reintroduce the divergence this ticket closed.
+	 *
+	 * Both halves arrive as `Multiaddr`: the connection half from libp2p, the advertised half from a
+	 * peerStore record. Validating them is not this function's job and no longer happens here — that
+	 * rule applies to a string from the wire and is pinned on `parseCarriableMultiaddrs` above.
 	 */
 	describe('unionPublishableAddrs', () => {
 		it('leads with the connection half, appends the advertised half, and de-duplicates', () => {
-			const { log } = makeLog();
 			const dialed = '/ip4/10.0.0.5/tcp/4001';
 			const advertised = '/ip4/192.168.1.9/tcp/4001';
 			// The advertised half is listed advertised-first here on purpose: the peerStore's own
 			// ordering must not decide the payload's. The peerStore normally also holds the very
 			// address we dialed, and that copy must not take a second slot, while the address
 			// libp2p has already succeeded with stays first — position is what decides survival
-			// when the recipient truncates (see below).
-			expect(unionPublishableAddrs([dialed], [advertised, dialed], log)).to.deep.equal([dialed, advertised]);
-		});
-
-		it('validates the advertised half, which arrives from a peerStore or off the wire', () => {
-			const { log, lines } = makeLog();
-			const dialed = '/ip4/10.0.0.5/tcp/4001';
-			// '' parses as the root multiaddr `/` and encodes to zero bytes; both forms must be
-			// rejected here, or an unreachable entry occupies a slot in every recipient.
-			expect(unionPublishableAddrs([dialed], ['not-a-multiaddr', ''], log)).to.deep.equal([dialed]);
-			expect(lines.filter(l => l.startsWith('WARN:')), 'a dropped address must be visible').to.have.length(2);
+			// when the recipient truncates (see below). The duplicate also arrives as a SECOND
+			// `Multiaddr` instance, which is not `===` the first, so the de-duplication has to
+			// compare the address rather than the object.
+			const got = unionPublishableAddrs([multiaddr(dialed)], [multiaddr(advertised), multiaddr(dialed)]);
+			expect(got.map(a => a.toString())).to.deep.equal([dialed, advertised]);
 		});
 
 		it('keeps the proven addresses when the recipient truncates at the per-peer cap', async () => {
@@ -152,7 +152,10 @@ describe('peer-address-book', () => {
 			const proven = addrs(3);
 			const claimed = addrs(MAX_MERGED_ADDRS_PER_PEER + 5).map(a => a.replace('/ip4/127.0.0.1/', '/ip4/10.9.9.9/'));
 
-			mergePeerAddresses(host, other, unionPublishableAddrs(proven, claimed, log), log);
+			// The `toString()` is the wire hop a real offer makes: a producer publishes text, and
+			// `mergePeerAddresses` consumes text (see peer-address-book.ts's module header).
+			const offered = unionPublishableAddrs(proven.map(a => multiaddr(a)), claimed.map(a => multiaddr(a))).map(a => a.toString());
+			mergePeerAddresses(host, other, offered, log);
 
 			const kept = merged[0]!.multiaddrs.map(ma => ma.toString());
 			expect(kept, 'the cap keeps the leading addresses').to.have.length(MAX_MERGED_ADDRS_PER_PEER);
@@ -169,7 +172,7 @@ describe('peer-address-book', () => {
 				get: async (id: PeerId) => {
 					const found = advertised[id.toString()];
 					if (found === undefined) throw new Error('Not Found');
-					return { addresses: found.map(a => ({ multiaddr: { toString: () => a } })) };
+					return { addresses: found.map(a => ({ multiaddr: multiaddr(a) })) };
 				}
 			}
 		});
@@ -184,14 +187,14 @@ describe('peer-address-book', () => {
 
 			const got = await publishableAddrsForPeer(
 				makeReadHost(self, { [other.toString()]: [circuit] }),
-				[{ direction: 'inbound', remoteAddr: { toString: () => sourceSocket } }],
+				[{ direction: 'inbound', remoteAddr: multiaddr(sourceSocket) }],
 				other,
 				log
 			);
 
 			// The whole point of the ticket: connections alone described this peer as addressless
 			// while its real circuit address sat in the peerStore the entire time.
-			expect(got, 'an inbound-only peer is not addressless — the peerStore is its whole answer')
+			expect(got.map(a => a.toString()), 'an inbound-only peer is not addressless — the peerStore is its whole answer')
 				.to.deep.equal([circuit]);
 		});
 
@@ -205,21 +208,21 @@ describe('peer-address-book', () => {
 			const got = await publishableAddrsForPeer(
 				makeReadHost(self, { [other.toString()]: [dialed, advertised] }),
 				[
-					{ direction: 'outbound', remoteAddr: { toString: () => dialed } },
-					{ direction: 'inbound', remoteAddr: { toString: () => '/ip4/127.0.0.1/tcp/58247' } }
+					{ direction: 'outbound', remoteAddr: multiaddr(dialed) },
+					{ direction: 'inbound', remoteAddr: multiaddr('/ip4/127.0.0.1/tcp/58247') }
 				],
 				other,
 				log
 			);
 
-			expect(got).to.deep.equal([dialed, advertised]);
+			expect(got.map(a => a.toString())).to.deep.equal([dialed, advertised]);
 		});
 
 		it('yields the connection half when the peerStore misses, fails, or is absent', async () => {
 			const self = await makePeerId();
 			const other = await makePeerId();
 			const dialed = '/ip4/10.0.0.5/tcp/4001';
-			const conns = [{ direction: 'outbound' as const, remoteAddr: { toString: () => dialed } }];
+			const conns = [{ direction: 'outbound' as const, remoteAddr: multiaddr(dialed) }];
 			const hosts: Array<[string, PeerAddressBookHost]> = [
 				['a peer the store has never heard of', makeReadHost(self, {})],
 				['a peerStore that throws outright', { peerId: self, peerStore: { get: async () => { throw new Error('peerStore exploded'); } } }],
@@ -229,7 +232,8 @@ describe('peer-address-book', () => {
 
 			for (const [what, host] of hosts) {
 				const { log, lines } = makeLog();
-				expect(await publishableAddrsForPeer(host, conns, other, log), `${what}: half an answer beats none`)
+				const got = await publishableAddrsForPeer(host, conns, other, log);
+				expect(got.map(a => a.toString()), `${what}: half an answer beats none`)
 					.to.deep.equal([dialed]);
 				// A miss is the ordinary case — a redirect routinely names peers we have never met —
 				// so it must not be reported as input we were handed and rejected.
@@ -312,19 +316,9 @@ describe('peer-address-book', () => {
 					.replaceAll('{SELF}', self.toString())
 					.replaceAll('{OTHER}', other.toString())
 					.replaceAll('{TARGET}', target.toString());
-				const { log } = makeLog();
-				expect(routesThroughRelay(addr, self.toString(), log)).to.equal(c.throughSelf);
+				expect(routesThroughRelay(multiaddr(addr), self.toString())).to.equal(c.throughSelf);
 			});
 		}
-
-		it('fails open (and logs) on an address it cannot parse', async () => {
-			// Not evidence of a self-relay loop — and treating it as one would replace a dial
-			// libp2p would have rejected on its own with a hard error of ours.
-			const self = await makePeerId();
-			const { log, lines } = makeLog();
-			expect(routesThroughRelay('not-a-multiaddr', self.toString(), log)).to.equal(false);
-			expect(lines.filter(l => l.startsWith('WARN: invalid multiaddr'))).to.have.length(1);
-		});
 	});
 
 	describe('classifySelfDialability', () => {
@@ -339,13 +333,7 @@ describe('peer-address-book', () => {
 			// dialable regardless of how many useless circuit addresses sit beside it.
 			{ what: 'a direct address alongside a self-relay one', addrs: [SELF_RELAY, DIRECT], verdict: 'dialable' },
 			{ what: "an address through somebody else's relay", addrs: [OTHER_RELAY], verdict: 'dialable' },
-			{ what: 'only direct addresses', addrs: [DIRECT], verdict: 'dialable' },
-			// An address we cannot parse resolves the same way it does one level down, in
-			// `routesThroughRelay`: fail open. The verdict must be `dialable`, not
-			// `self-relay-only` — otherwise one garbage entry beside a self-relay one would
-			// turn a dial libp2p would have rejected on its own into a hard refusal of ours.
-			{ what: 'an unparseable address on its own', addrs: ['not-a-multiaddr'], verdict: 'dialable' },
-			{ what: 'an unparseable address beside a self-relay one', addrs: [SELF_RELAY, 'not-a-multiaddr'], verdict: 'dialable' }
+			{ what: 'only direct addresses', addrs: [DIRECT], verdict: 'dialable' }
 		];
 
 		for (const c of cases) {
@@ -357,8 +345,7 @@ describe('peer-address-book', () => {
 					.replaceAll('{SELF}', self.toString())
 					.replaceAll('{OTHER}', other.toString())
 					.replaceAll('{TARGET}', target.toString()));
-				const { log } = makeLog();
-				expect(classifySelfDialability(addrs, self.toString(), log)).to.equal(c.verdict);
+				expect(classifySelfDialability(addrs.map(a => multiaddr(a)), self.toString())).to.equal(c.verdict);
 			});
 		}
 	});

@@ -2,6 +2,7 @@ import type { AbortOptions, Libp2p, PeerId, Stream } from "@libp2p/interface";
 import { toString as u8ToString } from 'uint8arrays'
 import type { ClusterPeers, ConnectedCohort, CoordinatorIntent, FindCoordinatorOptions, IKeyNetwork, IPeerNetwork, RoutingKey } from "@optimystic/db-core";
 import { peerIdFromString } from '@libp2p/peer-id'
+import type { Multiaddr } from '@multiformats/multiaddr'
 import type { FretService, SerializedTable } from 'p2p-fret'
 import { hashKey, hashPeerId, lexLess, minDistance } from 'p2p-fret'
 import { createLogger, verbose } from './logger.js'
@@ -919,7 +920,7 @@ export class Libp2pKeyPeerNetwork implements IKeyNetwork, IPeerNetwork {
 		// A caller that cancelled while we were reading the peerStore is owed ITS reason, not a
 		// verdict we computed from a snapshot it no longer cares about.
 		options?.signal?.throwIfAborted()
-		if (classifySelfDialability(held, this.libp2p.peerId.toString(), this.addressLog) !== 'self-relay-only') return
+		if (classifySelfDialability(held, this.libp2p.peerId.toString()) !== 'self-relay-only') return
 		this.log('connect:self-relay-only peer=%s protocol=%s addrs=%d',
 			idStr.substring(0, 12), protocol, held.length)
 		throw new SelfRelayOnlyAddressesError(idStr, protocol, held.length)
@@ -929,7 +930,7 @@ export class Libp2pKeyPeerNetwork implements IKeyNetwork, IPeerNetwork {
 	 * The addresses the peerStore holds for `peerId` now, uncached. A failed read yields none, so
 	 * the dial goes ahead and fails (or not) on its own terms rather than on an invented verdict.
 	 */
-	private async heldAddrs(peerId: PeerId): Promise<readonly string[]> {
+	private async heldAddrs(peerId: PeerId): Promise<readonly Multiaddr[]> {
 		try {
 			return (await readPeerStoreRecord(this.libp2p, peerId))?.addrs ?? []
 		} catch (err) {
@@ -1292,11 +1293,11 @@ export class Libp2pKeyPeerNetwork implements IKeyNetwork, IPeerNetwork {
 	 * reach. This is the only place `findCluster` derives addresses from connections, so the
 	 * rule has exactly one site.
 	 */
-	private getConnectedAddrsByPeer(): Record<string, string[]> {
+	private getConnectedAddrsByPeer(): Record<string, Multiaddr[]> {
 		const conns = this.libp2p.getConnections()
-		const byPeer: Record<string, string[]> = {}
+		const byPeer: Record<string, Multiaddr[]> = {}
 		for (const c of conns) {
-			const addr = publishableConnectionAddr(c, this.addressLog)
+			const addr = publishableConnectionAddr(c)
 			if (addr === undefined) continue
 			const id = c.remotePeer.toString()
 			const forPeer = byPeer[id] ??= []
@@ -1357,27 +1358,29 @@ export class Libp2pKeyPeerNetwork implements IKeyNetwork, IPeerNetwork {
 				peers[idStr] = { multiaddrs: this.getSelfMultiaddrs(), publicKey: u8ToString(raw, 'base64url') }
 				continue
 			}
-			const connectedStrings = connectedByPeer[idStr] ?? []
-			const peerStoreStrings = records[idStr]?.addrs ?? []
-			// The union rule — connected-first, de-duplicated, validated — lives in
-			// `unionPublishableAddrs` so a cluster record and a redirect payload cannot describe
-			// the same peer differently. The sync form is used here (rather than
-			// `publishableAddrsForPeer`) because both halves are already in hand: the peerStore
-			// records above are read for the whole cohort at once, and on the membership-scoped
-			// path they are the records the protocols came from.
-			const parsed = unionPublishableAddrs(connectedStrings, peerStoreStrings, this.addressLog)
+			const connected = connectedByPeer[idStr] ?? []
+			const advertised = records[idStr]?.addrs ?? []
+			// The union rule — connected-first, de-duplicated — lives in `unionPublishableAddrs`
+			// so a cluster record and a redirect payload cannot describe the same peer differently.
+			// The sync form is used here (rather than `publishableAddrsForPeer`) because both halves
+			// are already in hand: the peerStore records above are read for the whole cohort at
+			// once, and on the membership-scoped path they are the records the protocols came from.
+			// Both halves arrive as `Multiaddr`, so nothing is re-parsed to get here.
+			const publishable = unionPublishableAddrs(connected, advertised)
 			const remotePeerId = peerIdFromString(idStr)
 			const raw = remotePeerId.publicKey?.raw ?? new Uint8Array()
-			// Note: parsed may be empty for a cohort member we have neither a
+			// Note: `publishable` may be empty for a cohort member we have neither a
 			// live connection to nor a peerStore entry for. The dial will then
 			// surface as `code=none msg="no valid addresses"` and the caller's
 			// retry/exclude logic takes over — we intentionally do NOT drop
 			// addressless members here, because shrinking the cohort below
 			// `clusterSize` puts consensus supermajority out of reach.
-			const dialability = classifySelfDialability(parsed, selfId, this.addressLog)
+			const dialability = classifySelfDialability(publishable, selfId)
 			if (dialability === 'none') addressless.push(idStr.substring(0, 12))
 			else if (dialability === 'self-relay-only') selfRelayOnly.push(idStr.substring(0, 12))
-			peers[idStr] = { multiaddrs: parsed, publicKey: u8ToString(raw, 'base64url') }
+			// The wire boundary: `ClusterPeers.multiaddrs` is text, and this is the one place on
+			// this path that produces it (see peer-address-book.ts's module header).
+			peers[idStr] = { multiaddrs: publishable.map(a => a.toString()), publicKey: u8ToString(raw, 'base64url') }
 		}
 
 		// Unconditional (not gated on `verbose`): this is the one line that turns a silent

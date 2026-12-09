@@ -22,6 +22,7 @@
 import { expect } from 'chai';
 import type { PeerId } from '@libp2p/interface';
 import { SelfRelayOnlyAddressesError } from '../src/libp2p-key-network.js';
+import { multiaddr } from '@multiformats/multiaddr';
 import { routesThroughRelay } from '../src/peer-address-book.js';
 import type { OptimysticNode } from '../src/optimystic-node.js';
 import { spawnRelayNode, spawnCircuitOnlyPeer, spawnTcpServicePeer, pickRelayTcpAddr, pickRelayWsAddr, waitForCircuitListen } from './util/relay-topology.js';
@@ -147,12 +148,13 @@ describe('a relay cannot dial its own reservation holders', function () {
 
 		// The premise, stated as an assertion rather than assumed: everything the relay knows about
 		// `C` routes through the relay, and nothing it knows about `H` does.
-		const noop = (): void => { };
 		const selfId = relayNode.peerId.toString();
-		expect(clientHeld.filter(a => !routesThroughRelay(a, selfId, noop)),
+		// `heldAddrs` reads the peer store as text so these messages can print it; the predicate
+		// works in addresses, so the text is parsed back here rather than inside it.
+		expect(clientHeld.filter(a => !routesThroughRelay(multiaddr(a), selfId)),
 			`the relay holds an address for the client that does NOT route through itself, so this spec is not testing the reported condition: ${JSON.stringify(clientHeld)}`)
 			.to.deep.equal([]);
-		expect(controlHeld.some(a => !routesThroughRelay(a, selfId, noop)),
+		expect(controlHeld.some(a => !routesThroughRelay(multiaddr(a), selfId)),
 			`the control arm must be reachable by a route that is not our own relay; held: ${JSON.stringify(controlHeld)}`)
 			.to.equal(true);
 

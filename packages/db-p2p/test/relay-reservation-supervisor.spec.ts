@@ -58,11 +58,10 @@ import { spawnCircuitOnlyPeer, spawnRestartablePlainRelay, pickRelayWsAddr, rela
 /** Distinct per-spec: the identify protocol ids are network-scoped, so a shared name lets specs cross-talk. */
 const NETWORK = 'relay-reservation-supervisor';
 
-const noLog = (): void => { /* the held check never logs on well-formed addresses */ };
 
 /** Whether `node` advertises a circuit address through the relay `relayPeerId`. */
 const holdsCircuitVia = (node: Libp2p, relayPeerId: PeerId): boolean =>
-	node.getMultiaddrs().some(a => routesThroughRelay(a.toString(), relayPeerId.toString(), noLog));
+	node.getMultiaddrs().some(a => routesThroughRelay(a, relayPeerId.toString()));
 
 /** Budget for a lost address to come back: the production backoff cap plus slack. */
 const RECOVERY_TIMEOUT_MS = DEFAULT_RELAY_MAX_BACKOFF_MS + 10_000;
@@ -248,7 +247,7 @@ describe('superviseRelayReservation (one relay, test timings)', function () {
 		const dialer = track(await startDialer());
 		supervisor = superviseRelayReservation(client, relayOf(relay), { ...FAST, renewMs: RENEW_MS });
 		expect(await supervisor.firstDrive).to.equal(null);
-		const circuitAddr = client.getMultiaddrs().find(a => routesThroughRelay(a.toString(), relay!.peerId.toString(), noLog));
+		const circuitAddr = client.getMultiaddrs().find(a => routesThroughRelay(a, relay!.peerId.toString()));
 		expect(circuitAddr, 'the client advertises a circuit address through the relay').to.not.equal(undefined);
 
 		// The renewal clock started as the first drive landed, so the next renewal is about RENEW_MS away.

@@ -1,5 +1,6 @@
 import { routingKeyForBlock, localDurability } from '@optimystic/db-core';
 import { expect } from 'chai';
+import { multiaddr } from '@multiformats/multiaddr';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { generateKeyPair } from '@libp2p/crypto/keys';
 import type { PeerId } from '@libp2p/interface';
@@ -203,8 +204,8 @@ describe('RepoService redirect logic', () => {
 			);
 			service.setLibp2p({
 				getConnections: (pid: PeerId) => pid.equals(dialed)
-					? [{ direction: 'outbound', remoteAddr: { toString: () => outboundAddr } }]
-					: [{ direction: 'inbound', remoteAddr: { toString: () => sourceSocket } }]
+					? [{ direction: 'outbound', remoteAddr: multiaddr(outboundAddr) }]
+					: [{ direction: 'inbound', remoteAddr: multiaddr(sourceSocket) }]
 			} as any);
 
 			const message: RepoMessage = { operations: [{ get: { blockIds: ['block-1'], context: { committed: [], rev: 0 } } }] };
@@ -259,15 +260,15 @@ describe('RepoService redirect logic', () => {
 			service.setLibp2p({
 				peerId: self,
 				getConnections: (pid: PeerId) => pid.equals(dialed)
-					? [{ direction: 'outbound', remoteAddr: { toString: () => outboundAddr } }]
-					: [{ direction: 'inbound', remoteAddr: { toString: () => sourceSocket } }],
+					? [{ direction: 'outbound', remoteAddr: multiaddr(outboundAddr) }]
+					: [{ direction: 'inbound', remoteAddr: multiaddr(sourceSocket) }],
 				peerStore: {
 					get: async (pid: PeerId) => {
 						const addrs = advertised[pid.toString()];
 						// libp2p's peerStore THROWS for a peer it has no record of; the resolver
 						// must treat that as "no advertised addresses", not as an error.
 						if (addrs === undefined) throw new Error('Not Found');
-						return { addresses: addrs.map(a => ({ multiaddr: { toString: () => a } })) };
+						return { addresses: addrs.map(a => ({ multiaddr: multiaddr(a) })) };
 					}
 				}
 			} as any);
@@ -300,7 +301,7 @@ describe('RepoService redirect logic', () => {
 			const outboundAddr = `/ip4/10.0.0.5/tcp/4001/p2p/${dialed.toString()}`;
 			const nm = makeKeyNetwork([dialed]);
 			const message = (): RepoMessage => ({ operations: [{ get: { blockIds: ['block-1'], context: { committed: [], rev: 0 } } }] });
-			const conns = { getConnections: () => [{ direction: 'outbound', remoteAddr: { toString: () => outboundAddr } }] };
+			const conns = { getConnections: () => [{ direction: 'outbound', remoteAddr: multiaddr(outboundAddr) }] };
 
 			for (const [what, peerStore] of [
 				['no peerStore at all', undefined],

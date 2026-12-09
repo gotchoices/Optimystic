@@ -40,7 +40,7 @@ async function partyView(self: PeerId, partner: PeerId, relay: PeerId, partnerPr
 		remotePeer: partner,
 		status: 'open',
 		direction: 'outbound',
-		remoteAddr: { toString: () => circuit }
+		remoteAddr: multiaddr(circuit)
 	} as unknown as Connection;
 	const libp2p = {
 		peerId: self,

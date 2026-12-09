@@ -159,7 +159,9 @@ export class ClusterService implements Startable {
 		const libp2p = this.getLibp2p();
 		if (!libp2p?.getConnections) return [];
 		const conns: DirectionalConnection[] = libp2p.getConnections(pid) ?? [];
-		return await publishableAddrsForPeer(libp2p, conns, pid, this.addressLog);
+		// Stringified here because a redirect payload carries text; the resolver itself works in
+		// parsed addresses (see peer-address-book.ts's module header).
+		return (await publishableAddrsForPeer(libp2p, conns, pid, this.addressLog)).map(a => a.toString());
 	}
 
 	/**

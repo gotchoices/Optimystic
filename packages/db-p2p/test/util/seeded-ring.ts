@@ -60,7 +60,7 @@ export function ringKeyNetworkOf(self: PeerId, peers: PeerId[], store: DigitreeS
 	const notServing = options.notServing ?? new Set<string>();
 	const connections = peers
 		.filter(p => !p.equals(self))
-		.map(p => ({ remotePeer: p, status: 'open', direction: 'outbound', remoteAddr: { toString: () => addrOf(p) } }) as unknown as Connection);
+		.map(p => ({ remotePeer: p, status: 'open', direction: 'outbound', remoteAddr: multiaddr(addrOf(p)) }) as unknown as Connection);
 	const libp2p = {
 		peerId: self,
 		getConnections: () => connections,

@@ -510,7 +510,7 @@ class RelayReservationLoop implements RelayReservationSupervisor {
 	}
 
 	get held(): boolean {
-		return this.node.getMultiaddrs().some(addr => routesThroughRelay(addr.toString(), this.relay.peerId, log));
+		return this.node.getMultiaddrs().some(addr => routesThroughRelay(addr, this.relay.peerId));
 	}
 
 	get driving(): boolean {

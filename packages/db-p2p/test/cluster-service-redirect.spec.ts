@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { multiaddr } from '@multiformats/multiaddr';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { generateKeyPair } from '@libp2p/crypto/keys';
 import type { PeerId } from '@libp2p/interface';
@@ -260,8 +261,8 @@ describe('ClusterService redirect logic', () => {
 					peerId: self,
 					libp2p: {
 						getConnections: (pid: PeerId) => pid.equals(dialed)
-							? [{ direction: 'outbound', remoteAddr: { toString: () => outboundAddr } }]
-							: [{ direction: 'inbound', remoteAddr: { toString: () => sourceSocket } }]
+							? [{ direction: 'outbound', remoteAddr: multiaddr(outboundAddr) }]
+							: [{ direction: 'inbound', remoteAddr: multiaddr(sourceSocket) }]
 					}
 				}),
 				{ responsibilityK: 1 }
@@ -299,10 +300,10 @@ describe('ClusterService redirect logic', () => {
 					peerId: self,
 					libp2p: {
 						peerId: self,
-						getConnections: () => [{ direction: 'inbound', remoteAddr: { toString: () => sourceSocket } }],
+						getConnections: () => [{ direction: 'inbound', remoteAddr: multiaddr(sourceSocket) }],
 						peerStore: {
 							get: async (pid: PeerId) => pid.equals(dialedUs)
-								? { addresses: [{ multiaddr: { toString: () => advertised } }] }
+								? { addresses: [{ multiaddr: multiaddr(advertised) }] }
 								// libp2p's peerStore THROWS for a peer it has no record of.
 								: (() => { throw new Error('Not Found'); })()
 						}

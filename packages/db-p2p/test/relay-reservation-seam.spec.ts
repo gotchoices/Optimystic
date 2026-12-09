@@ -32,11 +32,10 @@ import { spawnPlainRelayNode, pickRelayWsAddr, relayServiceOf } from './util/rel
 
 const NETWORK = 'relay-reservation-seam';
 
-const noLog = (): void => { /* the held check never logs on well-formed addresses */ };
 
 /** Whether `node` advertises a circuit address through `relay`. */
 const holdsCircuitVia = (node: Libp2p, relay: Libp2p): boolean =>
-	node.getMultiaddrs().some(a => routesThroughRelay(a.toString(), relay.peerId.toString(), noLog));
+	node.getMultiaddrs().some(a => routesThroughRelay(a, relay.peerId.toString()));
 
 /** A bare-listener ("search") client with stock identify, so the namespaced relay never nominates itself. */
 async function startSearchClient(): Promise<Libp2p> {

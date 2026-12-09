@@ -38,10 +38,9 @@ const RESERVATION_TTL_MS = 40_000;
 const WINDOW_MS = 38_000;
 const SAMPLE_MS = 250;
 
-const noLog = (): void => { /* the held check never logs on well-formed addresses */ };
 
 const holdsCircuitVia = (node: Libp2p, relayPeerId: PeerId): boolean =>
-	node.getMultiaddrs().some(a => routesThroughRelay(a.toString(), relayPeerId.toString(), noLog));
+	node.getMultiaddrs().some(a => routesThroughRelay(a, relayPeerId.toString()));
 
 /** Length of the longest run of `false` in `samples`. */
 function longestAbsence(samples: readonly boolean[]): number {

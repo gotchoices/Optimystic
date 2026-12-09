@@ -205,7 +205,9 @@ export class RepoService implements Startable {
 		const libp2p = this.getLibp2p() as any
 		if (!libp2p?.getConnections) return []
 		const conns: DirectionalConnection[] = libp2p.getConnections(peerId) ?? []
-		return await publishableAddrsForPeer(libp2p, conns, peerId, this.addressLog)
+		// Stringified here because a redirect payload carries text; the resolver itself works in
+		// parsed addresses (see peer-address-book.ts's module header).
+		return (await publishableAddrsForPeer(libp2p, conns, peerId, this.addressLog)).map(a => a.toString())
 	}
 
 	/**

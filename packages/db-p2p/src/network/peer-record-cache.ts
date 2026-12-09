@@ -4,7 +4,7 @@
  * Every cohort assembly (`Libp2pKeyPeerNetwork.assembleServingCohort`, so every block read and every
  * `findCluster`) classifies each member of FRET's over-fetch band by the protocol list its peerStore
  * record holds, and `findCluster` publishes the addresses beside it. A `peerStore.get` takes the
- * peer's read lock, decodes the stored protobuf and stringifies every address. Paid per band member
+ * peer's read lock and decodes the stored protobuf, building a `Multiaddr` per stored address. Paid per band member
  * per lookup, that made a read on a node with one connected peer several times slower than a solo
  * node's (GitHub #45, #40). A record changes far less often than it is read, and libp2p says when:
  *
@@ -29,6 +29,7 @@
  */
 
 import type { Libp2p, PeerId } from "@libp2p/interface";
+import type { Multiaddr } from "@multiformats/multiaddr";
 import { peerIdFromString } from "@libp2p/peer-id";
 import { LruMap } from "@optimystic/db-core";
 
@@ -51,10 +52,18 @@ export const PEER_RECORD_TTL_MS = 60_000;
  */
 export const PEER_RECORD_MAX_ENTRIES = 1024;
 
-/** One peerStore record as the key network reads it. Shared with every caller: never mutate. */
+/**
+ * One peerStore record as the key network reads it. Shared with every caller: never mutate.
+ *
+ * `addrs` are the `Multiaddr` instances the peer store holds, not their text: they are addresses by
+ * construction, and every consumer here wants them as addresses (`unionPublishableAddrs`,
+ * `classifySelfDialability`). Only the producer that puts one on the wire calls `toString()`, which
+ * `@multiformats/multiaddr` memoizes per instance. See the module header of
+ * `../peer-address-book.ts` for the arrived-parsed / arrived-from-the-wire rule this follows.
+ */
 export interface PeerStoreRecord {
 	readonly protocols: readonly string[];
-	readonly addrs: readonly string[];
+	readonly addrs: readonly Multiaddr[];
 }
 
 export interface PeerRecordCacheOptions {
@@ -73,7 +82,7 @@ export type PeerRecordHost = Pick<Libp2p, "peerStore">;
 interface PeerStoreReader {
 	get?: (id: PeerId) => Promise<{
 		protocols?: readonly string[];
-		addresses?: ReadonlyArray<{ multiaddr: { toString(): string } }>;
+		addresses?: ReadonlyArray<{ multiaddr: Multiaddr }>;
 	} | undefined>;
 }
 
@@ -88,7 +97,7 @@ export async function readPeerStoreRecord(host: PeerRecordHost, peerId: PeerId):
 		const peer = await store.get(peerId);
 		return {
 			protocols: peer?.protocols ?? [],
-			addrs: (peer?.addresses ?? []).map(a => a.multiaddr.toString())
+			addrs: (peer?.addresses ?? []).map(a => a.multiaddr)
 		};
 	} catch (err) {
 		if (err instanceof Error && err.name === "NotFoundError") return undefined;

@@ -1,3 +1,30 @@
+/**
+ * The one place in this package that writes the libp2p address book, and the one definition of each
+ * question this package asks about a peer's address.
+ *
+ * **An address travels parsed; only a string from the wire is validated.** Every address handled
+ * here arrives one of two ways, and the difference decides what may be done with it:
+ *
+ * - *Arrived parsed* — a `Multiaddr` libp2p itself built: a `Connection.remoteAddr`
+ *   ({@link publishableConnectionAddr}), a peerStore record's `addresses`
+ *   ({@link advertisedAddrsForPeer}, and `readPeerStoreRecord` in `network/peer-record-cache.ts`),
+ *   or this node's own `getMultiaddrs()`. It is an address by construction, so it is carried as a
+ *   `Multiaddr` and never stringified-and-reparsed to re-establish what it already is —
+ *   {@link unionPublishableAddrs}, {@link routesThroughRelay} and {@link classifySelfDialability}
+ *   all take `Multiaddr` for that reason.
+ * - *Arrived from the wire* — a string another node handed us, where nothing guarantees it is an
+ *   address at all: a `ClusterRecord.peers[*].multiaddrs` entry, a redirect payload's `addrs`, a
+ *   matchmaking contact hint. Every one of those is parsed by {@link parseCarriableMultiaddrs},
+ *   reached through {@link mergePeerAddresses} — the only ingress — before anything else looks at
+ *   it. That validation is the trust boundary this module documents, not an optimization: it is the
+ *   one parse that must stay.
+ *
+ * An address becomes a string again at exactly one place: the wire. `findCluster` fills
+ * `ClusterPeers.multiaddrs`, and the three redirect resolvers fill a redirect payload's `addrs`,
+ * with `toString()` — memoized per instance by `@multiformats/multiaddr`, so the text an address
+ * was built from costs nothing to get back.
+ */
+
 import type { PeerId } from '@libp2p/interface'
 import { peerIdFromString } from '@libp2p/peer-id'
 import { multiaddr, type Component, type Multiaddr } from '@multiformats/multiaddr'
@@ -33,7 +60,7 @@ export interface PeerAddressBookHost {
 	peerId: PeerId
 	peerStore?: {
 		merge?: (id: PeerId, data: { multiaddrs: Multiaddr[] }) => Promise<unknown>
-		get?: (id: PeerId) => Promise<{ addresses?: Array<{ multiaddr: { toString(): string } }> }>
+		get?: (id: PeerId) => Promise<{ addresses?: Array<{ multiaddr: Multiaddr }> }>
 	}
 }
 
@@ -41,31 +68,40 @@ export interface PeerAddressBookHost {
 export type AddressLog = (fmt: string, ...args: unknown[]) => void
 
 /**
- * Keep only the entries that parse as multiaddrs, logging (but not throwing on) the rest.
+ * Parse the entries that are addresses we are willing to carry, logging (but not throwing on) the rest.
  *
- * The single validator for address strings arriving from the wire or from a connection —
- * `Libp2pKeyPeerNetwork.parseMultiaddrs` delegates here so there is one definition of
- * "an address string we are willing to carry".
+ * The single validator for address strings arriving **from the wire**, so there is one definition of
+ * "an address string we are willing to carry". It returns what it parsed rather than the strings it
+ * was handed, because every caller's next act is to use the address as a `Multiaddr`: parsing to
+ * decide and then parsing again to use is the waste this module's representation rule exists to
+ * prevent. An address that *arrived parsed* must not come through here — see the module header.
  */
-export function validMultiaddrStrings(addrs: readonly string[], log: AddressLog): string[] {
-	return addrs.filter(a => isCarriableMultiaddrString(a, log))
+export function parseCarriableMultiaddrs(addrs: readonly string[], log: AddressLog): Multiaddr[] {
+	const parsed: Multiaddr[] = []
+	for (const addr of addrs) {
+		const carriable = carriableMultiaddr(addr, log)
+		if (carriable !== undefined) parsed.push(carriable)
+	}
+	return parsed
 }
 
-/** One address string's verdict, shared by {@link validMultiaddrStrings} and {@link publishableConnectionAddr}. */
-function isCarriableMultiaddrString(addr: string, log: AddressLog): boolean {
+/** One wire string's verdict: the address it spells, or `undefined` and a `WARN:` line saying why not. */
+function carriableMultiaddr(addr: string, log: AddressLog): Multiaddr | undefined {
+	let parsed: Multiaddr
 	try {
-		// An empty string parses as the root multiaddr `/` — syntactically fine, addresses
-		// nothing, and encodes to zero bytes. Reject it so a blank entry can't occupy a slot
-		// in the address book (or in the per-message cap).
-		if (multiaddr(addr).bytes.length === 0) {
-			log('WARN: multiaddr addresses nothing %s', addr)
-			return false
-		}
-		return true
+		parsed = multiaddr(addr)
 	} catch (err) {
 		log('WARN: invalid multiaddr %s %o', addr, err)
-		return false
+		return undefined
 	}
+	// An empty string parses as the root multiaddr `/` — syntactically fine, addresses
+	// nothing, and encodes to zero bytes. Reject it so a blank entry can't occupy a slot
+	// in the address book (or in the per-message cap).
+	if (parsed.bytes.length === 0) {
+		log('WARN: multiaddr addresses nothing %s', addr)
+		return undefined
+	}
+	return parsed
 }
 
 /**
@@ -77,16 +113,22 @@ function isCarriableMultiaddrString(addr: string, log: AddressLog): boolean {
  */
 export interface DirectionalConnection {
 	direction?: 'inbound' | 'outbound'
-	remoteAddr?: { toString?: () => string }
+	/**
+	 * libp2p's own parsed address for the far side, carried as the instance it is rather than
+	 * re-derived from its text (see the module header). Optional for the same reason `direction` is.
+	 */
+	remoteAddr?: Multiaddr
 }
 
 /**
  * A live connection's remote address, when it is one we may publish to a **third** party —
  * otherwise `undefined`.
  *
- * The companion to {@link validMultiaddrStrings}: that answers "an address string we are willing
- * to carry", this answers "an address we are willing to hand to someone else". They are not the
- * same question, because an inbound connection's `remoteAddr` is not an address at all in the
+ * The companion to {@link parseCarriableMultiaddrs}: that answers "a wire string we are willing to
+ * carry", this answers "an address we are willing to hand to someone else". They are not the same
+ * question, and only the first of them is about validity — `remoteAddr` is libp2p's own parsed
+ * address, so there is nothing to check here and the answer is that instance itself. What is left to
+ * decide is direction, because an inbound connection's `remoteAddr` is not an address at all in the
  * sense a third party needs. For an **outbound** connection it is the address we dialed — a real
  * listen (or circuit) address that anyone can reach the peer on. For an **inbound** one it is the
  * far side's *ephemeral source socket*: the port their operating system picked for this single
@@ -115,11 +157,9 @@ export interface DirectionalConnection {
  * {@link MAX_MERGED_ADDRS_PER_PEER}. Revisit only on a MEASURED case where a peer's genuine
  * circuit address reaches a third party by no other route.
  */
-export function publishableConnectionAddr(conn: DirectionalConnection, log: AddressLog): string | undefined {
+export function publishableConnectionAddr(conn: DirectionalConnection): Multiaddr | undefined {
 	if (conn.direction !== 'outbound') return undefined
-	const addr = conn.remoteAddr?.toString?.()
-	if (addr === undefined) return undefined
-	return isCarriableMultiaddrString(addr, log) ? addr : undefined
+	return conn.remoteAddr
 }
 
 /**
@@ -131,16 +171,29 @@ export function publishableConnectionAddr(conn: DirectionalConnection, log: Addr
  * proven one goes first, and the recipient — which caps what it merges at
  * {@link MAX_MERGED_ADDRS_PER_PEER} — keeps the proven ones when it truncates.
  *
- * `connectionAddrs` are already validated by {@link publishableConnectionAddr}; the advertised half
- * arrives from a peerStore or a record and is put through {@link validMultiaddrStrings} here, so the
- * union is uniformly carriable regardless of which side an address came from.
+ * Both halves *arrive parsed* — the connection half from {@link publishableConnectionAddr}, the
+ * advertised half from a peerStore record — so neither is validated here: an address libp2p built
+ * is already an address. A string from the wire never reaches this function; it is parsed at its own
+ * ingress instead (see the module header).
+ *
+ * De-duplication is by `toString()`, which `@multiformats/multiaddr` memoizes per instance, so two
+ * instances of one address collapse without a parse and each address's text is computed once — the
+ * same call the producer makes when it puts the address on the wire.
  *
  * Split out from {@link publishableAddrsForPeer} for the one caller that has already read the
  * peerStore for other reasons (`findCluster`'s membership-scoped path reads protocols and addresses
  * in a single `store.get` per member) and must not pay a second read to reuse the rule.
  */
-export function unionPublishableAddrs(connectionAddrs: readonly string[], advertisedAddrs: readonly string[], log: AddressLog): string[] {
-	return Array.from(new Set([...connectionAddrs, ...validMultiaddrStrings(advertisedAddrs, log)]))
+export function unionPublishableAddrs(connectionAddrs: readonly Multiaddr[], advertisedAddrs: readonly Multiaddr[]): Multiaddr[] {
+	// Keyed on the address text, because two `Multiaddr` instances of one address are not `===` and
+	// a `Set` would keep both. A `Map` preserves insertion order, which is the published order, so
+	// the connection half goes in first and a later repeat never displaces what is already there.
+	const byText = new Map<string, Multiaddr>()
+	for (const addr of [...connectionAddrs, ...advertisedAddrs]) {
+		const text = addr.toString()
+		if (!byText.has(text)) byText.set(text, addr)
+	}
+	return Array.from(byText.values())
 }
 
 /**
@@ -162,17 +215,18 @@ export async function publishableAddrsForPeer(
 	connections: DirectionalConnection[],
 	peerId: PeerId,
 	log: AddressLog
-): Promise<string[]> {
-	const connectionAddrs: string[] = []
+): Promise<Multiaddr[]> {
+	const connectionAddrs: Multiaddr[] = []
 	for (const conn of connections) {
-		const addr = publishableConnectionAddr(conn, log)
+		const addr = publishableConnectionAddr(conn)
 		if (addr !== undefined) connectionAddrs.push(addr)
 	}
-	return unionPublishableAddrs(connectionAddrs, await advertisedAddrsForPeer(host, peerId, log), log)
+	return unionPublishableAddrs(connectionAddrs, await advertisedAddrsForPeer(host, peerId, log))
 }
 
 /**
- * The addresses `peerId` has advertised to us, as libp2p's peerStore holds them.
+ * The addresses `peerId` has advertised to us, as libp2p's peerStore holds them — the `Multiaddr`
+ * instances themselves, not their text.
  *
  * A miss is the common case, not an anomaly — libp2p's `peerStore.get` THROWS for a peer it has no
  * record of, and a redirect routinely names cohort members we have never met — so this logs under
@@ -185,12 +239,15 @@ export async function publishableAddrsForPeer(
  * if redirect volume ever shows up in a profile, batch the reads per payload (they are already
  * issued concurrently by `Promise.all` at both call sites) rather than dropping the peerStore arm.
  */
-async function advertisedAddrsForPeer(host: PeerAddressBookHost, peerId: PeerId, log: AddressLog): Promise<string[]> {
+async function advertisedAddrsForPeer(host: PeerAddressBookHost, peerId: PeerId, log: AddressLog): Promise<Multiaddr[]> {
 	const get = host.peerStore?.get
 	if (typeof get !== 'function') return []
 	try {
 		const peer = await get.call(host.peerStore, peerId)
-		return (peer?.addresses ?? []).map(a => a.multiaddr.toString())
+		// The stored instances, shared rather than copied: a `Multiaddr` is immutable (`encapsulate`
+		// and friends return new instances, `getComponents` fresh clones), so a caller cannot reach
+		// back into the peer store through one.
+		return (peer?.addresses ?? []).map(a => a.multiaddr)
 	} catch (err) {
 		log('peer-address-book:peerstore-miss peer=%s %o', peerId.toString().substring(0, 12), err)
 		return []
@@ -223,17 +280,14 @@ export type SelfDialability = 'none' | 'self-relay-only' | 'dialable'
  * the same question as {@link publishableConnectionAddr}'s: a self-relay address is perfectly
  * publishable — a cohort sibling reaching a peer through our relay is the working path — and is
  * simply unusable by the one node the circuit terminates on.
+ *
+ * `addr` *arrived parsed* at every call site — our own `getMultiaddrs()`, a peerStore record, or
+ * the union above — so there is no unparseable address here to fail open on. A wire string becomes
+ * a `Multiaddr` at {@link parseCarriableMultiaddrs}, which is where an unparseable one is rejected
+ * with a `WARN:` and so never reaches this question at all.
  */
-export function routesThroughRelay(addr: string, relayPeerId: string, log: AddressLog): boolean {
-	let components: Component[]
-	try {
-		components = multiaddr(addr).getComponents()
-	} catch (err) {
-		// Fail open. An address we cannot parse is not evidence of a self-relay loop, and the
-		// caller's fallback — dial it and let libp2p reject it — is the pre-existing behavior.
-		log('WARN: invalid multiaddr %s %o', addr, err)
-		return false
-	}
+export function routesThroughRelay(addr: Multiaddr, relayPeerId: string): boolean {
+	const components: Component[] = addr.getComponents()
 	return components.some((component, i) =>
 		component.name === 'p2p-circuit' && isRelayComponent(components[i - 1], relayPeerId))
 }
@@ -271,9 +325,9 @@ function isRelayComponent(component: Component | undefined, relayPeerId: string)
  * instead. Nothing can repair it from our side: once the client's connection drops only the client
  * can re-initiate, so the useful response is to fail fast and let the caller move on.
  */
-export function classifySelfDialability(addrs: readonly string[], selfPeerId: string, log: AddressLog): SelfDialability {
+export function classifySelfDialability(addrs: readonly Multiaddr[], selfPeerId: string): SelfDialability {
 	if (addrs.length === 0) return 'none'
-	return addrs.some(addr => !routesThroughRelay(addr, selfPeerId, log)) ? 'dialable' : 'self-relay-only'
+	return addrs.some(addr => !routesThroughRelay(addr, selfPeerId)) ? 'dialable' : 'self-relay-only'
 }
 
 /**
@@ -310,7 +364,7 @@ export const MERGED_ADDRS_MEMO_MAX_OFFERED = 16
  * An offer whose address text totals more characters than this is never remembered either.
  *
  * {@link MERGED_ADDRS_MEMO_MAX_OFFERED} alone does not bound what the memo holds: the key is built
- * from the RAW offer, above {@link validMultiaddrStrings}, and nothing anywhere bounds the length of
+ * from the RAW offer, above {@link parseCarriableMultiaddrs}, and nothing anywhere bounds the length of
  * a single offered string. One cluster frame is 8 MiB (`MAX_BLOCK_MESSAGE_BYTES`), so 64 peers
  * × 16 entries of junk text — one valid address each, to get the entry dispatched and therefore
  * remembered — would otherwise have the memo retain a frame's worth of that text per record, for a
@@ -357,15 +411,18 @@ interface MergedOffer {
  * rebuilds the record once more for that event's detail. Those 32 re-merges were 548 of the 1032
  * multiaddr parses one commit spent, plus 32 protobuf encodes and 32 datastore writes.
  *
- * The check sits **inside `mergePeerAddresses`, above `validMultiaddrStrings`**, keyed on the raw
- * `addrs` the caller handed us, so the skip takes the validation parse, the second parse into
- * `Multiaddr` objects, and the whole peer-store round trip with it: about 852 of those 1032 parses.
+ * The check sits **inside `mergePeerAddresses`, above {@link parseCarriableMultiaddrs}**, keyed on
+ * the raw `addrs` the caller handed us, so the skip takes the validation parse and the whole
+ * peer-store round trip with it: about 852 of those 1032 parses, as measured then. (852 rather than
+ * 700 because the validator threw its parse away and a second pass rebuilt the `Multiaddr` list from
+ * the same strings. The validator now returns what it parsed, so the same skip is worth one parse
+ * per address instead of two.)
  *
  * NOTE: accepted tradeoff — putting this in the `peerStore.merge` wrapper chain beside
  * `throttleProtocolMerges` and `filterStorageClaimMerges` was proposed and declined. A wrapper
- * there is the tidier home, but it sits downstream of this module's own two parse passes: it would
- * remove the peer store's 548 parses and still pay the ~304 this file spends validating and
- * re-parsing a set it is about to discard. Revisit only if a caller outside this module starts
+ * there is the tidier home, but it sits downstream of this module's own parse of the offer: it
+ * would remove the peer store's 548 parses and still pay the ~152 this file spends parsing a wire
+ * offer it is about to discard. Revisit only if a caller outside this module starts
  * offering addresses to the peer store directly — `test/unchanged-cohort-merges-nothing.integration.spec.ts`
  * is what would catch that.
  *
@@ -421,7 +478,7 @@ function memoizableOffer(addrs: readonly string[]): boolean {
 /** The identity of an offered address set: order-independent, and unforgeable from an address's own text. */
 function offeredSetKey(addrs: readonly string[]): string {
 	// Sorted so two callers offering the same set in a different order hit the memo. JSON rather
-	// than a joined separator because this keys the RAW offer, before `validMultiaddrStrings` has
+	// than a joined separator because this keys the RAW offer, before `parseCarriableMultiaddrs` has
 	// had a say: a crafted entry containing the separator would otherwise key the same as the two
 	// honest addresses it imitates, and suppress their merge for a TTL.
 	return JSON.stringify([...addrs].sort())
@@ -469,7 +526,7 @@ export function mergePeerAddresses(
 		if (last !== undefined && last.key === memo.key && now() - last.mergedAt < MERGED_ADDRS_TTL_MS) return
 	}
 
-	const valid = validMultiaddrStrings(addrs, log)
+	const valid = parseCarriableMultiaddrs(addrs, log)
 	if (valid.length === 0) return
 	if (valid.length > MAX_MERGED_ADDRS_PER_PEER) {
 		log('peer-address-book:capped peer=%s offered=%d kept=%d',
@@ -482,7 +539,7 @@ export function mergePeerAddresses(
 	// order), single digits in a real deployment, so the cap never bites on one. If offers do start
 	// exceeding MAX_MERGED_ADDRS_PER_PEER, key the memo on the truncated list instead, which costs
 	// the validation parse the skip currently saves.
-	const multiaddrs = valid.slice(0, MAX_MERGED_ADDRS_PER_PEER).map(a => multiaddr(a))
+	const multiaddrs = valid.slice(0, MAX_MERGED_ADDRS_PER_PEER)
 
 	log('peer-address-book:merge peer=%s addrs=%d', peerId.toString().substring(0, 12), multiaddrs.length)
 	// Remembered at dispatch, not on resolution: a second offer of the same set arriving while the

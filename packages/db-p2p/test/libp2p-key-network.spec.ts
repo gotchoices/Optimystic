@@ -48,7 +48,9 @@ function stubConnection(peerId: PeerId, direction: 'inbound' | 'outbound', addr:
 		remotePeer: peerId,
 		status: 'open',
 		direction,
-		remoteAddr: { toString: () => addr }
+		// A real Multiaddr, not a `{ toString }` literal: `findCluster` reads an address's
+		// components (`classifySelfDialability`), which only the parsed form can answer.
+		remoteAddr: multiaddr(addr)
 	} as unknown as Connection;
 }
 

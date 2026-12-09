@@ -1339,7 +1339,8 @@ function storageProtocolServices(
 					const node = liveNode();
 					if (!node) return [];
 					const conns = node.getConnections?.(peerId) ?? [];
-					return await publishableAddrsForPeer(node, conns, peerId, addressLog);
+					// Stringified here, at the wire boundary: a redirect payload carries text.
+					return (await publishableAddrsForPeer(node, conns, peerId, addressLog)).map(a => a.toString());
 				},
 				// Inbound cluster records carry each cohort member's multiaddrs. libp2p only
 				// propagates addresses between directly-connected peers, so for a cohort chosen
