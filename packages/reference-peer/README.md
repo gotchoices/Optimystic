@@ -75,6 +75,8 @@ yarn optimystic-peer interactive \
   --announce-addr /dns4/bootstrap.example.com/tcp/443/wss
 ```
 
+A public bootstrap or relay is reached by every peer at once, so its connection limit matters: see `--max-connections` below, which this program already defaults to 256 for any peer with an inbound listen address.
+
 Browsers usually need WSS (TLS-terminated WebSocket) — terminate TLS in front of the peer with a reverse proxy. Caddy makes this a one-liner:
 
 ```caddy
@@ -201,6 +203,9 @@ Options:
 
   So a small mesh transacts unconfigured; a **two-machine** one also needs one of the two flags to *self-repair*. Setting `--assumed-cluster-size` does not lower the replication factor. Accepted by `interactive`, `service`, and `run`.
 - `--super-majority-threshold <number>`: Super-majority threshold as a fraction in (0, 1]. Overrides the `libp2p-node-base` default (0.75, the shared `DEFAULT_SUPER_MAJORITY_THRESHOLD`). Pair with small `--cluster-size` values: `Math.ceil(3 * 0.75) = 3` demands unanimity on a 3-peer cluster, so a 3-peer mesh typically wants `--super-majority-threshold 0.51` (rounds to 2-of-3) to leave one peer of slack. Must match peers in the same network — coordinator-side approvals are counted against this value on every cluster member. Accepted by `interactive`, `service`, and `run`.
+- `--max-connections <number>`: How many connections this node holds before libp2p refuses further inbound ones (whole number at or above 1). The reference peer defaults it to **256** for any peer with an inbound listen address; the `libp2p-node-base` default of 16 is chosen for leaf machines such as phones, and a peer run with `--no-tcp` and no `--ws-port` (no inbound listen at all) keeps it. The raised default is measured on the relay case: with 20 peers reaching the network through one relay, at 16 the relay refused 534 inbound connections in about 3 minutes and joins took 133–214 s, while at 256 there were no refusals and joins took 31–56 s. Raise it further if you set a `--cluster-size` anywhere near this number — a node holds a connection per cohort member it is talking to on top of the inbound ones, and past the limit libp2p prunes and refuses cohort connections rather than reporting a misconfiguration. Accepted by `interactive`, `service`, and `run`.
+- `--inbound-connection-threshold <number>`: How many inbound connections per second this node accepts from one remote host (libp2p's default: 5). Raise it where many machines share one address — one NAT, or one test host running a whole mesh — since from this node's point of view they are all one address re-dialling together, e.g. after a relay restart. Accepted by `interactive`, `service`, and `run`.
+- `--max-incoming-pending-connections <number>`: How many inbound connections may be mid-upgrade at once (libp2p's default: 10). The same simultaneous burst that trips `--inbound-connection-threshold` is what exhausts this. Accepted by `interactive`, `service`, and `run`.
 - `--announce-file <path>`: Write node info (peerId, multiaddrs) to this JSON file for mesh launchers
 - `--announce-addr <multiaddr>`: Multiaddr to advertise INSTEAD OF the listen addrs — for a node behind a NAT/reverse proxy/TLS front that binds one address but is reachable at another (e.g. `/dns4/bootstrap.example.com/tcp/443/wss`). Repeatable; when set, replaces the advertised set entirely
 - `--append-announce-addr <multiaddr>`: Multiaddr to advertise IN ADDITION TO the listen addrs. Repeatable; ignored while `--announce-addr` is set

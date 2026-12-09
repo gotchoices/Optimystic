@@ -14,6 +14,25 @@ registerDebugModule('ref-peer', debug);
 
 const logDebug = debug('optimystic:ref-peer');
 
+/**
+ * `connectionManager.maxConnections` this program passes for a peer that other machines can reach
+ * inbound, unless `--max-connections` says otherwise. This is the peer program's policy, not
+ * db-p2p's: the library's `DEFAULT_MAX_CONNECTIONS` (16) describes a leaf machine — "often a phone"
+ * — that talks to its cohort and a relay and nothing else, which a peer process holding a listen
+ * address is never.
+ *
+ * Measured, for the relay case (db-p2p/readme.md, connection limits): with 20 peers reaching the
+ * network through one relay, at 16 the relay refused 534 inbound connections in about 3 minutes and
+ * joins took 133–214 s; at 256 there were no refusals and joins took 31–56 s.
+ *
+ * Also raised for a listening peer run with `--no-relay`, which the measurement does not cover: in
+ * a 20-peer mesh such a peer holds up to 19 peer connections, already above 16, so the wall is not
+ * the relay's alone. 256 is still under libp2p's own Node default of 300, and a cap costs nothing
+ * until the connections actually arrive. A peer with no inbound listen (`--no-tcp` and no
+ * `--ws-port`) IS the leaf shape the library default was chosen for, so it keeps 16.
+ */
+const DEFAULT_PEER_MAX_CONNECTIONS = 256;
+
 // Simple local transactor for single-node scenarios
 class LocalTransactor implements ITransactor {
 	constructor(private storageRepo: any) { }
@@ -111,6 +130,23 @@ class PeerSession {
 		const parsed = Number(options.superMajorityThreshold);
 		if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 1) {
 			throw new Error('--super-majority-threshold must be a number in (0, 1]');
+		}
+		return parsed;
+	}
+
+	/**
+	 * One helper for the three connection-count flags, holding each to the same rule
+	 * `assertConnectionCount` enforces at node construction. Checked here for the reason written
+	 * above `parseStorageAllotment`: a mistyped figure should be refused by the flag that took it,
+	 * naming that flag, rather than by a RangeError out of node construction after the stores are
+	 * already open. Refusing 0 matters beyond tidiness — a 0 admission count refuses every inbound
+	 * connection for the node's life.
+	 */
+	private parseConnectionCount(flag: string, raw: string | undefined): number | undefined {
+		if (raw === undefined) return undefined;
+		const parsed = Number(raw);
+		if (!Number.isInteger(parsed) || parsed < 1) {
+			throw new Error(`${flag} must be a whole number at or above 1`);
 		}
 		return parsed;
 	}
@@ -251,6 +287,9 @@ class PeerSession {
 		assumedClusterSize?: string;
 		repairCorroborationClusterSize?: string;
 		superMajorityThreshold?: string;
+		maxConnections?: string;
+		inboundConnectionThreshold?: string;
+		maxIncomingPendingConnections?: string;
 		announceFile?: string;
 		announceAddr?: string[];
 		appendAnnounceAddr?: string[];
@@ -263,12 +302,13 @@ class PeerSession {
 
 		console.log('🚀 Starting P2P node...');
 
+		// Can other machines reach this node at all? The relay default and the connection-limit
+		// default both turn on this one question, so it is computed once rather than twice.
+		const wsPortConfigured = options.wsPort !== undefined && options.wsPort !== '';
+		const hasInboundListen = options.tcp !== false || wsPortConfigured;
+
 		const resolveEffectiveRelay = (): boolean => {
 			if (options.relay === false) return false;
-			const wsPortRaw = options.wsPort;
-			const wsPortConfigured = wsPortRaw !== undefined && wsPortRaw !== '';
-			const tcpEnabled = options.tcp !== false;
-			const hasInboundListen = tcpEnabled || wsPortConfigured;
 			return hasInboundListen;
 		};
 		const effectiveRelay = resolveEffectiveRelay();
@@ -387,6 +427,34 @@ class PeerSession {
 			console.log(`🎯 Super-majority threshold set to ${superMajorityThreshold.toString()}`);
 			logDebug('super-majority threshold override set', { superMajorityThreshold });
 		}
+		const declaredMaxConnections = this.parseConnectionCount('--max-connections', options.maxConnections);
+		const inboundConnectionThreshold = this.parseConnectionCount('--inbound-connection-threshold', options.inboundConnectionThreshold);
+		const maxIncomingPendingConnections = this.parseConnectionCount('--max-incoming-pending-connections', options.maxIncomingPendingConnections);
+		// An `undefined` here means "pass nothing" — `libp2p-node-base` falls back to the library's
+		// own 16 for an absent `maxConnections`, which is what a peer with no inbound listen wants.
+		const effectiveMaxConnections = declaredMaxConnections
+			?? (hasInboundListen ? DEFAULT_PEER_MAX_CONNECTIONS : undefined);
+		// Until the flag-to-node path is testable (debt-reference-peer-cli-flags-untestable), reading
+		// this line is the only way an operator can confirm the flag landed.
+		if (effectiveMaxConnections !== undefined) {
+			const provenance = declaredMaxConnections !== undefined
+				? 'from --max-connections'
+				: 'reference-peer default for a peer with an inbound listen address';
+			console.log(`🔌 Max connections: ${effectiveMaxConnections.toString()} (${provenance})`);
+		}
+		if (inboundConnectionThreshold !== undefined) {
+			console.log(`🚪 Inbound connection threshold set to ${inboundConnectionThreshold.toString()} per second per remote host`);
+		}
+		if (maxIncomingPendingConnections !== undefined) {
+			console.log(`🚪 Max incoming pending connections set to ${maxIncomingPendingConnections.toString()}`);
+		}
+		logDebug('resolved connection limits', {
+			declaredMaxConnections,
+			effectiveMaxConnections,
+			hasInboundListen,
+			inboundConnectionThreshold,
+			maxIncomingPendingConnections
+		});
 		logDebug('starting libp2p node', {
 			port: options.port,
 			bootstrapCount: bootstrapNodes.length,
@@ -436,6 +504,11 @@ class PeerSession {
 				? { superMajorityThreshold, assumedClusterSize, repairCorroborationClusterSize }
 				: undefined,
 			storageAllotment: storageAllotmentBytes ? { bytes: storageAllotmentBytes } : undefined,
+			connectionManager: {
+				maxConnections: effectiveMaxConnections,
+				inboundConnectionThreshold,
+				maxIncomingPendingConnections
+			},
 			arachnode: {
 				enableRingZulu: true
 			}
@@ -848,6 +921,9 @@ function withCommonPeerOptions(cmd: Command): Command {
 		.option('--assumed-cluster-size <number>', 'Smallest cohort this deployment can genuinely field. Sets both the membership admission gate\'s fallback floor (used when the node has no confident network-size estimate; defaults to 2 when unset) and the read-repair/reconcile corroboration floor (unless --repair-corroboration-cluster-size is given; falls back to --cluster-size when neither is set). A mesh smaller than --cluster-size needs this (or --repair-corroboration-cluster-size) to repair damaged blocks')
 		.option('--repair-corroboration-cluster-size <number>', 'Cohort size the read-repair/reconcile corroboration floor alone is measured against (positive integer). Unlike --assumed-cluster-size this does NOT raise the membership admission gate\'s low-confidence write floor, so it tightens repair without risking refused writes. Wins over --assumed-cluster-size for the repair floor; defaults to --assumed-cluster-size, then --cluster-size')
 		.option('--super-majority-threshold <number>', 'Super-majority threshold as a fraction in (0, 1] (default 0.75)')
+		.option('--max-connections <number>', 'Connections this node holds before libp2p refuses further inbound ones (whole number at or above 1). Defaults to 256 for a peer with an inbound listen address; a peer run with --no-tcp and no --ws-port keeps the library default of 16. Raise it alongside a large --cluster-size')
+		.option('--inbound-connection-threshold <number>', "Inbound connections per second accepted from one remote host (libp2p's default 5). Raise it where many machines share one address — one NAT, or one test host running a whole mesh")
+		.option('--max-incoming-pending-connections <number>', "Inbound connections that may be mid-upgrade at once (libp2p's default 10). The same simultaneous burst is what exhausts it")
 		.option('--offline', 'Run as single-node LocalTransactor (no distributed consensus)')
 		.option('--bootstrap-file <path>', 'Path to JSON containing bootstrap multiaddrs or node list')
 		.option('--announce-file <path>', 'Write node info (peerId, multiaddrs) to this JSON file for mesh launchers')
