@@ -29,7 +29,7 @@
 
 import type { PeerId } from '@libp2p/interface'
 import { peerIdFromString } from '@libp2p/peer-id'
-import { multiaddr, type Component, type Multiaddr } from '@multiformats/multiaddr'
+import { isMultiaddr, multiaddr, type Component, type Multiaddr } from '@multiformats/multiaddr'
 import { LruMap } from '@optimystic/db-core'
 
 /**
@@ -57,11 +57,33 @@ export const MAX_MERGED_ADDRS_PER_PEER = 8
  */
 export const MAX_LEARNED_PEERS_PER_RECORD = 64
 
+/** One peerStore address entry, as both a stored record and `patch`'s input spell one. */
+export interface StoredAddress {
+	multiaddr: Multiaddr
+	/** Set from a signed peer record. Carried through a repair unchanged, never invented. */
+	isCertified: boolean
+}
+
 /** The narrow slice of libp2p this module needs — a peer id and (optionally) a peerStore. */
 export interface PeerAddressBookHost {
 	peerId: PeerId
 	peerStore?: {
+		/**
+		 * `@libp2p/peer-store` resolves this to the post-merge record, whose `addresses` have been
+		 * through the same `observed` filter that hides an aged-out address — which is the reading
+		 * {@link mergePeerAddresses} needs to tell whether the offer it just made actually landed.
+		 * It stays typed `unknown` rather than naming that shape: a host is free to be a double that
+		 * resolves nothing, and TypeScript cannot say "unknown, but read `addresses` off it when it
+		 * is there". {@link storedAddressesOf} is where that reading is attempted, and where a
+		 * resolution carrying no address list means *no information* rather than no addresses held.
+		 */
 		merge?: (id: PeerId, data: { multiaddrs: Multiaddr[] }) => Promise<unknown>
+		/**
+		 * Replaces the stored address list outright — the half of {@link restoreAgedOutAddresses}
+		 * that gets an aged-out entry out of the stored record. Optional like the rest of this
+		 * slice: a host without it merges and skips the repair.
+		 */
+		patch?: (id: PeerId, data: { addresses: StoredAddress[] }) => Promise<unknown>
 		get?: (id: PeerId) => Promise<{ addresses?: Array<{ multiaddr: Multiaddr }> }>
 	}
 }
@@ -307,22 +329,31 @@ export function routesThroughRelay(addr: Multiaddr, relayPeerId: string): boolea
 /**
  * True when `component` is the `p2p` hop naming `relayPeerId` (absent/other component → false).
  *
- * `relayPeerId` is always a `PeerId.toString()`, i.e. base58btc. A multiaddr's `p2p` value usually
- * is too — but it may equally be written as a CIDv1 libp2p-key string, and `@multiformats/multiaddr`
- * keeps whichever form it was given rather than normalizing. String equality alone would therefore
- * miss a CIDv1-form self-relay address arriving from the wire (`mergePeerAddresses` accepts any
- * parseable multiaddr). The canonical compare runs only when the cheap one fails, and only for the
- * single component sitting in front of a circuit marker, so the parse is bounded to circuit
+ * The canonical compare behind it ({@link samePeerId}) runs only when the cheap one fails, and only
+ * for the single component sitting in front of a circuit marker, so the parse is bounded to circuit
  * addresses rather than paid per address.
  */
 function isRelayComponent(component: Component | undefined, relayPeerId: string): boolean {
 	if (component?.name !== 'p2p' || component.value === undefined) return false
-	if (component.value === relayPeerId) return true
+	return component.value === relayPeerId || samePeerId(component.value, relayPeerId)
+}
+
+/**
+ * Are two spellings of a `p2p` component's value the same peer id? (Equal text is the caller's
+ * cheap pre-check; this is the compare that costs a parse.)
+ *
+ * `peerKey` is always a `PeerId.toString()`, i.e. base58btc. A multiaddr's `p2p` value usually is
+ * too — but it may equally be written as a CIDv1 libp2p-key string, and `@multiformats/multiaddr`
+ * keeps whichever form it was given rather than normalizing. String equality alone would therefore
+ * miss a CIDv1-form address arriving from the wire, which `mergePeerAddresses` accepts like any
+ * other parseable multiaddr.
+ */
+function samePeerId(value: string, peerKey: string): boolean {
 	try {
-		return peerIdFromString(component.value).toString() === relayPeerId
+		return peerIdFromString(value).toString() === peerKey
 	} catch {
-		// multiaddr accepted the component but we cannot read it back as a peer id; we simply
-		// cannot claim it is ours, and the address stays dialable-as-far-as-we-know.
+		// multiaddr accepted the component but we cannot read it back as a peer id, so we cannot
+		// claim it names this peer; every caller treats that as "somebody else's".
 		return false
 	}
 }
@@ -350,6 +381,10 @@ export function classifySelfDialability(addrs: readonly Multiaddr[], selfPeerId:
  * whose addresses really change (a phone that moved networks) arrives carrying a different set, so
  * the memo misses and the merge happens at once. A minute, matching `PEER_RECORD_TTL_MS` in
  * `network/peer-record-cache.ts`, which bounds the same staleness from the same silence.
+ *
+ * It doubles as the repair window. An aged-out address cannot be re-offered more often than this, so
+ * it is also the bound on how often {@link restoreAgedOutAddresses} may run for one peer — and on
+ * how long an address stays unreadable once libp2p has aged it out.
  */
 export const MERGED_ADDRS_TTL_MS = 60_000
 
@@ -405,6 +440,13 @@ export interface MergePeerAddressesOptions {
 interface MergedOffer {
 	readonly key: string
 	readonly mergedAt: number
+	/**
+	 * When this peer's addresses were last put back through {@link restoreAgedOutAddresses}, or
+	 * `undefined` for never. {@link mergePeerAddresses} carries it across a replacement entry for
+	 * the same peer, so "one repair per {@link MERGED_ADDRS_TTL_MS}" is a bound on the PEER rather
+	 * than on an offered set an attacker can vary per message.
+	 */
+	readonly repairedAt?: number
 }
 
 /**
@@ -442,9 +484,9 @@ interface MergedOffer {
  *
  * NOTE: accepted tradeoff — `peerStore.delete` is NOT wrapped to forget a peer's entry, so
  * {@link MERGED_ADDRS_TTL_MS} is the only bound on a record deleted under us. A peerStore wrapper
- * could hook `delete`; this memo is not one — its {@link PeerAddressBookHost} exposes `merge` and
- * `get` and nothing else — and monkey-patching `delete` from here to gain the hook would be worse
- * than the TTL it replaces. The exposure is small: no production path in this repository removes a
+ * could hook `delete`; this memo is not one — its {@link PeerAddressBookHost} exposes `merge`,
+ * `patch` and `get` and nothing else — and monkey-patching `delete` from here to gain the hook
+ * would be worse than the TTL it replaces. The exposure is small: no production path in this repository removes a
  * peer record (p2p-fret's `fret-service` records that libp2p never calls it), so this costs an
  * embedding application that deletes a record directly one TTL before the addresses come back,
  * rather than the next offer. Revisit if a host turns up that deletes peer records as part of normal
@@ -497,6 +539,159 @@ function offeredSetKey(addrs: readonly string[]): string {
 	return JSON.stringify([...addrs].sort())
 }
 
+/** Forget this peer's memo entry, but only while it is still the offer we made. */
+function forgetOffer(offers: LruMap<string, MergedOffer>, peerKey: string, key: string): void {
+	// `peek`, and only our own entry: a later offer may already have recorded a different set,
+	// which this failure says nothing about.
+	if (offers.peek(peerKey)?.key === key) offers.delete(peerKey)
+}
+
+/**
+ * How this module reads a peerStore write's resolution: the addresses the record holds *after* the
+ * write, or `undefined` for "cannot tell".
+ *
+ * That distinction is the whole of the repair's safety. `@libp2p/peer-store` resolves `merge` and
+ * `patch` to the post-write record, filtered by the same `observed` rule that hides an aged-out
+ * address, so its `addresses` answer "did what I just offered actually land?". A host that resolves
+ * something else — the unit double in `test/peer-address-book.spec.ts` resolves `undefined`, and a
+ * future peer store may resolve nothing at all — is reporting *no information*, which must not read
+ * as "the record holds no addresses" or every such host would repair on every single offer.
+ */
+function storedAddressesOf(resolved: unknown): StoredAddress[] | undefined {
+	const addresses = (resolved as { addresses?: unknown } | null | undefined)?.addresses
+	if (!Array.isArray(addresses)) return undefined
+	const stored: StoredAddress[] = []
+	for (const entry of addresses as unknown[]) {
+		const ma = (entry as { multiaddr?: unknown } | null | undefined)?.multiaddr
+		// A list we cannot read entry-for-entry is no information either: reading part of it would
+		// make a readable address look missing and buy a repair that cannot help.
+		if (!isMultiaddr(ma)) return undefined
+		stored.push({ multiaddr: ma, isCertified: (entry as { isCertified?: unknown }).isCertified === true })
+	}
+	return stored
+}
+
+/**
+ * One address's text as the peer store spells it: without a trailing `/p2p/<peerKey>`.
+ *
+ * `@libp2p/peer-store` strips a trailing peer-id component from an address it stores, but only when
+ * the address's **first** `p2p` component is the record's own peer (`dedupeFilterAndSortAddresses`
+ * in `src/utils/dedupe-addresses.ts`, 12.0.35). So a plain `/ip4/…/tcp/4001/p2p/<peer>` is stored as
+ * `/ip4/…/tcp/4001`, while a circuit address keeps its trailing `/p2p/<peer>` because its first
+ * `p2p` component names the *relay*. Comparing raw text would therefore read the first of those as
+ * missing from a record that holds it, so both sides of {@link everyOfferedIsStored}'s comparison
+ * come through here.
+ *
+ * Reading the last component off the text rather than from `getComponents()` is not a micro-
+ * optimization dressed up: `getComponents()` clones every component, and this runs over both lists
+ * on each merge actually dispatched, while a multiaddr's text is `/name/value` pairs and a peer-id
+ * value is alphanumeric, so the question is exactly answerable without the clone.
+ *
+ * A disagreement with how the store actually spelled an address is not a correctness bug in either
+ * direction — it costs a repair that was not needed, which the one-per-peer-per-TTL window bounds.
+ */
+function addrTextAsStored(addr: Multiaddr, peerKey: string): string {
+	const text = addr.toString()
+	const lastSlash = text.lastIndexOf('/')
+	if (!text.slice(0, lastSlash).endsWith('/p2p')) return text
+	const value = text.slice(lastSlash + 1)
+	if (value !== peerKey && !samePeerId(value, peerKey)) return text
+	return text.slice(0, lastSlash - '/p2p'.length)
+}
+
+/** Is every address we just offered readable in the record the write reported back? */
+function everyOfferedIsStored(offered: readonly Multiaddr[], stored: readonly StoredAddress[], peerKey: string): boolean {
+	const storedTexts = new Set(stored.map(a => addrTextAsStored(a.multiaddr, peerKey)))
+	return offered.every(addr => storedTexts.has(addrTextAsStored(addr, peerKey)))
+}
+
+/**
+ * Claim this peer's one repair for the current {@link MERGED_ADDRS_TTL_MS} window — `false` when it
+ * is already spent, or when the memo no longer holds the offer we made.
+ *
+ * Two legitimate reasons make an offered address absent from a merge's result, and neither is the
+ * ageing bug: libp2p's own cap of 100 addresses per peer (fillable at 8 per message) and an
+ * embedder's `addressFilter`. Without a bound the repair would fire on every offer and never
+ * succeed — two extra peer-store writes per offer, which a crafted record could buy. So the window
+ * rides on the memo entry, the thing that already bounds this.
+ */
+function claimRepairWindow(offers: LruMap<string, MergedOffer>, peerKey: string, key: string, now: () => number): boolean {
+	// `peek`, and only our own entry: a later offer of a different set has replaced ours, and this
+	// merge's result says nothing about the set the memo is suppressing now.
+	const entry = offers.peek(peerKey)
+	if (entry === undefined || entry.key !== key) return false
+	const at = now()
+	if (entry.repairedAt !== undefined && at - entry.repairedAt < MERGED_ADDRS_TTL_MS) return false
+	offers.set(peerKey, { ...entry, repairedAt: at })
+	return true
+}
+
+/**
+ * Make addresses the peer store has aged out usable again: take them out of the stored record, then
+ * write them back.
+ *
+ * A workaround over `@libp2p/peer-store` **12.0.35** — the version libp2p 3.5.4 requires, read as
+ * vendored under `packages/db-p2p/node_modules` — written so that retiring it is a deletion rather
+ * than an investigation. What it works around: `pbToPeer` filters a record's addresses on every read
+ * by `observed > Date.now() - maxAddressAge` (one hour by default), and `toPeerPB` stamps each
+ * address it writes with the `observed` it finds for those same address *bytes* in the raw stored
+ * protobuf — which still holds the expired entry carrying its original stamp. So re-writing an
+ * address the store has aged out re-writes the very stamp that hides it, by `merge` or by `patch`
+ * alike, and the address is unreadable for good; nor does the entry get cleaned up, since `touch`
+ * keeps expired addresses and a record whose addresses keep being re-offered never ages out.
+ * `tickets/blocked/libp2p-cannot-restore-an-address-it-aged-out.md` carries the upstream report and
+ * says how to retire this when a fix ships.
+ *
+ * The one way out through the public API is to make the stored record *not contain* the address, so
+ * the stamp lookup misses and falls back to `Date.now()`:
+ *
+ * - `patch(peerId, { addresses: live })` — the live set the write just reported — replaces the
+ *   stored list outright, so every aged-out entry leaves storage. The live ones go back carrying
+ *   their own original stamps, since those bytes are still in the record the patch reads. So the
+ *   repair **never removes a readable address**, and never extends one's life either: each goes on
+ *   ageing on its own schedule rather than being pinned alive by a sibling's repair. A `patch`
+ *   replaces only the fields its `data` names, leaving protocols, metadata, tags and the signed
+ *   envelope untouched.
+ * - `merge(peerId, { multiaddrs })` then writes the offered list back, now stamped `Date.now()`.
+ *
+ * `multiaddrs` is the same validated, truncated list the merge above dispatched — no second parse,
+ * no address from the wire that {@link parseCarriableMultiaddrs} has not seen, and no path around
+ * {@link MAX_MERGED_ADDRS_PER_PEER}.
+ */
+async function restoreAgedOutAddresses(
+	host: PeerAddressBookHost,
+	peerId: PeerId,
+	peerKey: string,
+	multiaddrs: Multiaddr[],
+	live: StoredAddress[],
+	log: AddressLog,
+	forget: () => void
+): Promise<void> {
+	const patch = host.peerStore?.patch
+	const merge = host.peerStore?.merge
+	if (typeof patch !== 'function' || typeof merge !== 'function') return
+	const short = peerKey.substring(0, 12)
+	let resolved: unknown
+	try {
+		await patch.call(host.peerStore, peerId, { addresses: live })
+		resolved = await merge.call(host.peerStore, peerId, { multiaddrs })
+	} catch (err) {
+		// A repair that did not land taught the store nothing, so the memo must not go on
+		// suppressing this set for a TTL on the strength of a failed write.
+		forget()
+		log('WARN: peer-store address repair failed peer=%s %o', short, err)
+		return
+	}
+	log('peer-address-book:repaired peer=%s addrs=%d kept=%d', short, multiaddrs.length, live.length)
+	const stored = storedAddressesOf(resolved)
+	// One line and then the window, not a retry: an address still missing after a successful
+	// remove-and-rewrite is something other than the ageing bug — an embedder `addressFilter`, or
+	// libp2p's 100-address cap — and retrying would spend two peer-store writes per offer forever.
+	if (stored !== undefined && !everyOfferedIsStored(multiaddrs, stored, peerKey)) {
+		log('WARN: peerStore kept no readable entry for an address it accepted peer=%s', short)
+	}
+}
+
 /**
  * Write dialable addresses for `peerId` into the libp2p address book, from addresses
  * carried by an application-level message.
@@ -514,6 +709,12 @@ function offeredSetKey(addrs: readonly string[]): string {
  * of merges actually sent. Everything below that check is unchanged: the caps, the validation and
  * its `WARN:` lines, and the failure log all behave as they did; the memo decides only whether the
  * body runs at all.
+ *
+ * An offer that IS dispatched is then checked against what the merge reports back, because the merge
+ * resolving to the post-merge record makes that check free: an offered address missing from it has
+ * been aged out of the stored record, where re-offering it can never bring it back, and
+ * {@link restoreAgedOutAddresses} is the one thing that can — at most once per peer per
+ * {@link MERGED_ADDRS_TTL_MS}, and only for an offer small enough for the memo to have remembered.
  */
 export function mergePeerAddresses(
 	host: PeerAddressBookHost,
@@ -534,10 +735,8 @@ export function mergePeerAddresses(
 	const memo = memoizableOffer(addrs)
 		? { offers: offersFor(host), key: offeredSetKey(addrs) }
 		: undefined
-	if (memo !== undefined) {
-		const last = memo.offers.get(peerKey)
-		if (last !== undefined && last.key === memo.key && now() - last.mergedAt < MERGED_ADDRS_TTL_MS) return
-	}
+	const last = memo?.offers.get(peerKey)
+	if (memo !== undefined && last !== undefined && last.key === memo.key && now() - last.mergedAt < MERGED_ADDRS_TTL_MS) return
 
 	const valid = parseCarriableMultiaddrs(addrs, log)
 	if (valid.length === 0) return
@@ -556,18 +755,32 @@ export function mergePeerAddresses(
 
 	log('peer-address-book:merge peer=%s addrs=%d', peerId.toString().substring(0, 12), multiaddrs.length)
 	// Remembered at dispatch, not on resolution: a second offer of the same set arriving while the
-	// first is still in flight is just as redundant as one arriving after it.
-	if (memo !== undefined) memo.offers.set(peerKey, { key: memo.key, mergedAt: now() })
+	// first is still in flight is just as redundant as one arriving after it. `repairedAt` rides
+	// across the replacement, so offering a different set cannot reset the repair window.
+	if (memo !== undefined) memo.offers.set(peerKey, { key: memo.key, mergedAt: now(), repairedAt: last?.repairedAt })
 	// `merge` is async and nothing downstream awaits the address book — the very next dial
 	// either sees the entry or falls back to the same failure it had before. Log a rejection
 	// rather than swallowing it: a persistently failing peerStore is exactly the condition
 	// that would make this whole mechanism silently inert.
 	void Promise.resolve(merge.call(host.peerStore, peerId, { multiaddrs }))
+		.then(async resolved => {
+			// Detection costs nothing: `merge` already resolves to the post-merge record, filtered
+			// by the same rule that hides an aged-out address. All that changed here is that the
+			// resolution stopped being thrown away.
+			//
+			// Repair only for an offer the memo remembered, because the memo entry is where the
+			// one-per-TTL window lives, and only on a host that can `patch`.
+			if (memo === undefined || typeof host.peerStore?.patch !== 'function') return
+			const stored = storedAddressesOf(resolved)
+			if (stored === undefined || everyOfferedIsStored(multiaddrs, stored, peerKey)) return
+			if (!claimRepairWindow(memo.offers, peerKey, memo.key, now)) return
+			await restoreAgedOutAddresses(host, peerId, peerKey, multiaddrs, stored, log,
+				() => { forgetOffer(memo.offers, peerKey, memo.key) })
+		})
 		.catch((err: unknown) => {
 			// Forget it, so the next offer of this set retries rather than being suppressed for a
-			// TTL by a merge that never landed. `peek`, and only our own entry: a later offer may
-			// already have recorded a different set, which this failure says nothing about.
-			if (memo !== undefined && memo.offers.peek(peerKey)?.key === memo.key) memo.offers.delete(peerKey)
+			// TTL by a merge that never landed.
+			if (memo !== undefined) forgetOffer(memo.offers, peerKey, memo.key)
 			log('WARN: peerStore.merge failed peer=%s %o', peerId.toString().substring(0, 12), err)
 		})
 }

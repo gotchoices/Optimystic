@@ -617,6 +617,96 @@ describe('peer-address-book', () => {
 	});
 
 	/**
+	 * Ticket: a-relearned-address-comes-back (gotchoices/Optimystic#70).
+	 *
+	 * `@libp2p/peer-store` hides an address older than `maxAddressAge` and preserves its original
+	 * stamp through every later write, so re-offering it — this stack's whole remedy for a lost
+	 * address — cannot bring it back. `test/a-relearned-address-comes-back.spec.ts` pins that premise
+	 * and the cure against a real peer store. What is left to pin here is the BOOKKEEPING, which that
+	 * spec cannot show: a repair costs two extra peer-store writes, and an offered address can be
+	 * legitimately absent from a merge's result (libp2p's own 100-address cap, an embedder's
+	 * `addressFilter`), so without a bound the repair would fire on every offer and never succeed.
+	 */
+	describe('mergePeerAddresses — restoring an address libp2p aged out', () => {
+		/**
+		 * A peerStore double that answers `patch` as well as `merge`, and whose `merge` resolves a
+		 * record the way `@libp2p/peer-store` does. `holds` is what that record reports after a write:
+		 * returning nothing is how these tests stand in for libp2p having aged every address out.
+		 */
+		function makeStoreHost(self: PeerId, holds: () => Multiaddr[]) {
+			const merged: Multiaddr[][] = [];
+			const patched: Multiaddr[][] = [];
+			const host: PeerAddressBookHost = {
+				peerId: self,
+				peerStore: {
+					merge: async (_id: PeerId, data: { multiaddrs: Multiaddr[] }) => {
+						merged.push(data.multiaddrs);
+						return { addresses: holds().map(multiaddr => ({ multiaddr, isCertified: false })) };
+					},
+					patch: async (_id: PeerId, data: { addresses: Array<{ multiaddr: Multiaddr }> }) => {
+						patched.push(data.addresses.map(a => a.multiaddr));
+						return undefined;
+					}
+				}
+			};
+			return { host, merged, patched };
+		}
+
+		it('repairs an offer the record does not report back, at most once per peer per TTL', async () => {
+			const self = await makePeerId();
+			const other = await makePeerId();
+			// A store that never reports the offered address: the aged-out state, and also what an
+			// embedder `addressFilter` looks like from here — which is exactly why the window exists.
+			const { host, merged, patched } = makeStoreHost(self, () => []);
+			const { log } = makeLog();
+			let clock = 1_000;
+			const now = () => clock;
+
+			mergePeerAddresses(host, other, addrs(2), log, { now });
+			await flush();
+			expect(patched, 'an address the record does not hold is taken out of storage and rewritten')
+				.to.have.length(1);
+			expect(merged, 'which costs the offer itself plus the rewrite').to.have.length(2);
+
+			// A DIFFERENT set, so the memo misses and the offer is dispatched. The window must survive
+			// the memo entry being replaced, or varying the offered set per message buys a fresh one.
+			mergePeerAddresses(host, other, addrs(3), log, { now });
+			await flush();
+			expect(patched, 'a second repair inside the TTL would be two more writes per offer')
+				.to.have.length(1);
+
+			clock += MERGED_ADDRS_TTL_MS;
+			mergePeerAddresses(host, other, addrs(3), log, { now });
+			await flush();
+
+			// The window is a bound, not a one-shot: an address that lapses again is repaired again.
+			expect(patched).to.have.length(2);
+		});
+
+		it('never repairs on a store whose write resolves nothing to read', async () => {
+			const self = await makePeerId();
+			const other = await makePeerId();
+			const patched: unknown[] = [];
+			const host: PeerAddressBookHost = {
+				peerId: self,
+				peerStore: {
+					merge: async () => undefined,
+					patch: async (_id: PeerId, data: unknown) => { patched.push(data); }
+				}
+			};
+			const { log } = makeLog();
+
+			mergePeerAddresses(host, other, addrs(2), log);
+			await flush();
+
+			// A resolution with no address list is NO INFORMATION, not an empty address list. Read the
+			// other way, every host that resolves nothing would pay two extra writes on every offer.
+			expect(patched, 'a store that reports nothing has not said the offer went missing')
+				.to.have.length(0);
+		});
+	});
+
+	/**
 	 * The record traversal is shared by both ingress points, and it runs on a record NOTHING has
 	 * validated: `ClusterService.processOperation` learns before `checkRedirect` and before
 	 * `cluster.update` checks a signature, and inbound stream authorization is opt-in. So the
