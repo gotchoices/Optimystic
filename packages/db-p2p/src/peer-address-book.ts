@@ -349,8 +349,7 @@ export function classifySelfDialability(addrs: readonly Multiaddr[], selfPeerId:
  * dropping a record, or ageing an address out of one, from under us. Nothing else needs it — a peer
  * whose addresses really change (a phone that moved networks) arrives carrying a different set, so
  * the memo misses and the merge happens at once. A minute, matching `PEER_RECORD_TTL_MS` in
- * `network/peer-record-cache.ts` and `PROTOCOL_MERGE_INTERVAL_MS`, which bound the same staleness
- * from the same silence.
+ * `network/peer-record-cache.ts`, which bounds the same staleness from the same silence.
  */
 export const MERGED_ADDRS_TTL_MS = 60_000
 
@@ -418,10 +417,13 @@ interface MergedOffer {
  * peer** (gotchoices/Optimystic#70), and the next commit cost the same as the first. None of those
  * merges is cheap: `@libp2p/peer-store`'s `merge` takes the peer's write lock, decodes the stored
  * record, rebuilds it through `pbToPeer` (one `multiaddr()` parse per stored address), re-dedupes
- * and re-sorts the address list, re-encodes it, writes it back **unconditionally** —
- * `#saveIfDifferent` names only the `updated` flag it puts on the dispatched event — and then
- * rebuilds the record once more for that event's detail. Those 32 re-merges were 548 of the 1032
- * multiaddr parses one commit spent, plus 32 protobuf encodes and 32 datastore writes.
+ * and re-sorts the address list, and rebuilds the record once more for the event it dispatches.
+ * Those 32 re-merges were 548 of the 1032 multiaddr parses one commit spent. On
+ * `@libp2p/peer-store` 12.0.28, where that was measured, each also re-encoded the record and wrote
+ * it to the datastore unconditionally; 12.0.35 (the version libp2p 3.5.4 pulls) encodes and writes
+ * only when the record actually changed, when an address's `observed` stamp moved, or once per
+ * `maxPeerAge / 10` (36 min) to refresh `updated`. The lock, the decode and both rebuilds are
+ * unchanged, so what this memo saves is unchanged; the 32 encodes and 32 writes are not.
  *
  * The check sits **inside `mergePeerAddresses`, above {@link parseCarriableMultiaddrs}**, keyed on
  * the raw `addrs` the caller handed us, so the skip takes the validation parse and the whole

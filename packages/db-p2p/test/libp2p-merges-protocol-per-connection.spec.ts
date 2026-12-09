@@ -56,7 +56,7 @@ function recordProtocolMerges(node: Libp2p): PeerData[] {
 async function waitFor(condition: () => boolean, timeoutMs: number): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
 	while (!condition()) {
-		if (Date.now() > deadline) throw new Error('timed out waiting for the listener to handle every stream');
+		if (Date.now() > deadline) throw new Error('timed out waiting for the listener to handle a stream');
 		await new Promise(resolve => setTimeout(resolve, 10));
 	}
 }
@@ -90,9 +90,12 @@ describe('libp2p merges a stream\'s protocol into the peerStore once per connect
 		for (let i = 0; i < STREAMS; i++) {
 			const stream = await openProtocolStream(dialer, listener.peerId, PROTOCOL, { signal: AbortSignal.timeout(10_000) });
 			await stream.close();
+			// The answering end merges, then marks the protocol recorded, then runs the handler, so
+			// waiting for the handler is what makes the next stream's negotiation see the mark. Opening
+			// both streams first would let the second negotiate while the first merge is still pending —
+			// a second merge that says nothing about whether libp2p records per connection or per stream.
+			await waitFor(() => handled === i + 1, 10_000);
 		}
-		// The answering end merges before it runs the handler, so every handled stream has merged.
-		await waitFor(() => handled === STREAMS, 10_000);
 
 		expect(dialerMerges, 'dialer: one merge for the connection, not one per stream').to.have.length(1);
 		expect(listenerMerges, 'listener: one merge for the connection, not one per stream').to.have.length(1);
