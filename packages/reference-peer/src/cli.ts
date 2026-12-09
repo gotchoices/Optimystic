@@ -98,33 +98,6 @@ class PeerSession {
 		return parsed;
 	}
 
-	private parseClusterSize(options: { clusterSize?: string }): number | undefined {
-		if (options.clusterSize === undefined) return undefined;
-		const parsed = Number(options.clusterSize);
-		if (!Number.isInteger(parsed) || parsed <= 0) {
-			throw new Error('--cluster-size must be a positive integer');
-		}
-		return parsed;
-	}
-
-	private parseAssumedClusterSize(options: { assumedClusterSize?: string }): number | undefined {
-		if (options.assumedClusterSize === undefined) return undefined;
-		const parsed = Number(options.assumedClusterSize);
-		if (!Number.isInteger(parsed) || parsed <= 0) {
-			throw new Error('--assumed-cluster-size must be a positive integer');
-		}
-		return parsed;
-	}
-
-	private parseRepairCorroborationClusterSize(options: { repairCorroborationClusterSize?: string }): number | undefined {
-		if (options.repairCorroborationClusterSize === undefined) return undefined;
-		const parsed = Number(options.repairCorroborationClusterSize);
-		if (!Number.isInteger(parsed) || parsed <= 0) {
-			throw new Error('--repair-corroboration-cluster-size must be a positive integer');
-		}
-		return parsed;
-	}
-
 	private parseSuperMajorityThreshold(options: { superMajorityThreshold?: string }): number | undefined {
 		if (options.superMajorityThreshold === undefined) return undefined;
 		const parsed = Number(options.superMajorityThreshold);
@@ -135,14 +108,15 @@ class PeerSession {
 	}
 
 	/**
-	 * One helper for the three connection-count flags, holding each to the same rule
+	 * The one helper for every flag whose value is a count: the cluster sizes and the three
+	 * connection limits all take a whole number at or above 1, which is also the rule
 	 * `assertConnectionCount` enforces at node construction. Checked here for the reason written
 	 * above `parseStorageAllotment`: a mistyped figure should be refused by the flag that took it,
 	 * naming that flag, rather than by a RangeError out of node construction after the stores are
-	 * already open. Refusing 0 matters beyond tidiness — a 0 admission count refuses every inbound
-	 * connection for the node's life.
+	 * already open. Refusing 0 matters beyond tidiness for the connection limits — a 0 admission
+	 * count refuses every inbound connection for the node's life.
 	 */
-	private parseConnectionCount(flag: string, raw: string | undefined): number | undefined {
+	private parseCountFlag(flag: string, raw: string | undefined): number | undefined {
 		if (raw === undefined) return undefined;
 		const parsed = Number(raw);
 		if (!Number.isInteger(parsed) || parsed < 1) {
@@ -304,14 +278,11 @@ class PeerSession {
 
 		// Can other machines reach this node at all? The relay default and the connection-limit
 		// default both turn on this one question, so it is computed once rather than twice.
-		const wsPortConfigured = options.wsPort !== undefined && options.wsPort !== '';
-		const hasInboundListen = options.tcp !== false || wsPortConfigured;
+		const hasInboundListen = options.tcp !== false || (options.wsPort !== undefined && options.wsPort !== '');
 
-		const resolveEffectiveRelay = (): boolean => {
-			if (options.relay === false) return false;
-			return hasInboundListen;
-		};
-		const effectiveRelay = resolveEffectiveRelay();
+		// `--no-relay` turns the circuit-relay server off outright; otherwise a node runs one exactly
+		// when other machines can reach it, since a relay nobody can dial is pure overhead.
+		const effectiveRelay = options.relay !== false && hasInboundListen;
 		logDebug('resolved relay default', {
 			explicit: options.relay,
 			tcp: options.tcp !== false,
@@ -407,17 +378,17 @@ class PeerSession {
 			console.log(`📦 Storage allotment set to ${humanReadable}`);
 			logDebug('storage allotment set', { bytes: storageAllotmentBytes, human: humanReadable });
 		}
-		const clusterSize = this.parseClusterSize(options);
+		const clusterSize = this.parseCountFlag('--cluster-size', options.clusterSize);
 		if (clusterSize !== undefined) {
 			console.log(`👥 Cluster size override set to ${clusterSize}`);
 			logDebug('cluster size override set', { clusterSize });
 		}
-		const assumedClusterSize = this.parseAssumedClusterSize(options);
+		const assumedClusterSize = this.parseCountFlag('--assumed-cluster-size', options.assumedClusterSize);
 		if (assumedClusterSize !== undefined) {
 			console.log(`🛡️  Assumed cluster size set to ${assumedClusterSize.toString()}`);
 			logDebug('assumed cluster size override set', { assumedClusterSize });
 		}
-		const repairCorroborationClusterSize = this.parseRepairCorroborationClusterSize(options);
+		const repairCorroborationClusterSize = this.parseCountFlag('--repair-corroboration-cluster-size', options.repairCorroborationClusterSize);
 		if (repairCorroborationClusterSize !== undefined) {
 			console.log(`\u{1F527}  Repair corroboration cluster size set to ${repairCorroborationClusterSize.toString()}`);
 			logDebug('repair corroboration cluster size override set', { repairCorroborationClusterSize });
@@ -427,9 +398,9 @@ class PeerSession {
 			console.log(`🎯 Super-majority threshold set to ${superMajorityThreshold.toString()}`);
 			logDebug('super-majority threshold override set', { superMajorityThreshold });
 		}
-		const declaredMaxConnections = this.parseConnectionCount('--max-connections', options.maxConnections);
-		const inboundConnectionThreshold = this.parseConnectionCount('--inbound-connection-threshold', options.inboundConnectionThreshold);
-		const maxIncomingPendingConnections = this.parseConnectionCount('--max-incoming-pending-connections', options.maxIncomingPendingConnections);
+		const declaredMaxConnections = this.parseCountFlag('--max-connections', options.maxConnections);
+		const inboundConnectionThreshold = this.parseCountFlag('--inbound-connection-threshold', options.inboundConnectionThreshold);
+		const maxIncomingPendingConnections = this.parseCountFlag('--max-incoming-pending-connections', options.maxIncomingPendingConnections);
 		// An `undefined` here means "pass nothing" — `libp2p-node-base` falls back to the library's
 		// own 16 for an absent `maxConnections`, which is what a peer with no inbound listen wants.
 		const effectiveMaxConnections = declaredMaxConnections

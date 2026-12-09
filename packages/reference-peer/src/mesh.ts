@@ -20,6 +20,12 @@ async function waitForFile(file: string, timeoutMs: number) {
   throw new Error(`Timeout waiting for ${file}`)
 }
 
+// NOTE: every node here listens on the same host, so each one sees the other MESH_NODES-1 as a
+// single remote address. libp2p accepts 5 inbound connections per second per address by default,
+// and nodes are started staggered (each waits for the previous announce file), so the small meshes
+// this launcher is used for — 2 by default, 3 in the test suite — stay well under it. If a larger
+// MESH_NODES ever shows peers failing to connect, or reconnecting slowly after one node restarts,
+// pass `--inbound-connection-threshold` (and `--max-incoming-pending-connections`) here.
 function startNode({ port, bootstrap, announceFile, extraArgs: _extraArgs = [] as string[] }: { port: number, bootstrap?: string, announceFile?: string, extraArgs?: string[] }) {
   const args = [
     'packages/reference-peer/dist/src/cli.js',
