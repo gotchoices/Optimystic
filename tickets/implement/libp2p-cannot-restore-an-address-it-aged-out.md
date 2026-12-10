@@ -1,11 +1,10 @@
 description: Ask the networking library's maintainers to fix the cause of a bug we are working around locally: once the library has retired an address as too old, writing that same address again has no effect, so the address can never be used again.
 architecture: docs/internals.md#third-party-address-learning
 files: packages/db-p2p/node_modules/@libp2p/peer-store/src/utils/to-peer-pb.ts, packages/db-p2p/node_modules/@libp2p/peer-store/src/utils/bytes-to-peer.ts, packages/db-p2p/src/peer-address-book.ts
-needs: action
-question: File the issue below on js-libp2p — an expired address keeps its old timestamp, so no later write restores it — and paste its number here.
-if-nothing: Nothing breaks: the two local workarounds carry it indefinitely, as code an upstream fix would have retired.
-then: complete
-checked: 2026-12-09
+review: skip
+decision: done
+decision-note: Filed by the maintainer's instruction as libp2p/js-libp2p#3772 (2026-12-09), with the report as drafted here, the version fields of their template, and a pointer to the unrelated #3051.
+decided: maintainer, 2026-12-09
 ----
 
 **Blocked: a step that needs a human's GitHub account.** Unblocks the moment the issue is filed; `decision: done` with the issue number in `decision-note:` is the whole of what is wanted, and the ticket then goes straight to `complete`.
