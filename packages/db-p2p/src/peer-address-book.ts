@@ -707,7 +707,7 @@ function canRestampAddresses(host: PeerAddressBookHost): boolean {
  * writes through it at disconnect evicts nothing. Hence remove first and rewrite second, below — and
  * hence, too, a peer that lapsed while away needs nothing from us when it reconnects (see
  * {@link refreshStoredAddresses}).
- * `tickets/blocked/libp2p-cannot-restore-an-address-it-aged-out.md` carries the upstream report and
+ * libp2p/js-libp2p#3772 is the upstream report; docs/internals.md §Third-Party Address Learning
  * says how to retire this when a fix ships.
  *
  * The one way out through the public API is to make the stored record *not contain* the address, so

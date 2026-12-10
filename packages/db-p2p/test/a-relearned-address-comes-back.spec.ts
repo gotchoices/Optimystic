@@ -10,8 +10,8 @@
  * this stack's whole remedy for a lost address (it registers no peer routing, so nothing else can
  * re-fetch one), silently does nothing, and a peer reachable only that way is undialable for as long
  * as re-offering is the only write its record gets, while every log still reads healthy. Read on
- * `@libp2p/peer-store` 12.0.35, the version libp2p 3.5.4 requires;
- * `tickets/blocked/libp2p-cannot-restore-an-address-it-aged-out.md` carries the upstream report.
+ * `@libp2p/peer-store` 12.0.35, the version libp2p 3.5.4 requires; libp2p/js-libp2p#3772 is the
+ * upstream report.
  *
  * The other half of the same mechanism, and the reason that premise is narrower than "aged out means
  * gone for good": `toPeerPB` rebuilds a record from the addresses `pbToPeer` reported, which have
