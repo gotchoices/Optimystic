@@ -7017,19 +7017,15 @@ export class OptimysticModule implements VirtualTableModule<VirtualTable, Optimy
   }
 
   /**
-   * How `schemaName.tableName` reaches storage ({@link OptimysticVirtualTable.bindingOptions}).
-   * Read off the cached instance when a statement has already touched the table, and otherwise
-   * parsed straight from the engine's catalog entry ({@link parseTableSchema}) — which is the same
-   * derivation {@link instantiateTable} would perform, and the whole of what a binding depends on.
-   *
-   * Deliberately builds NO instance for an untouched table: an uninitialized one left in
-   * {@link tables} would make that table's first `connect` ignore the `tableSchema` Quereus supplies
-   * for it, which is the schema that path is documented to build from (the same reason
-   * {@link registerBridgeConnection} caches none). Nothing here reads storage or registers anything.
+   * How `schemaName.tableName` reaches storage ({@link OptimysticVirtualTable.bindingOptions}),
+   * derived by {@link tryBindingOptionsOfTable}, with that method's `undefined` turned into the
+   * refusal it stands for.
    *
    * Throws a `QuereusError` for a table neither this module's cache nor the engine's catalog knows,
    * and for a catalog table another module owns — answering for that one would report somebody
-   * else's table as an Optimystic binding, as {@link verifyIndexes} explains.
+   * else's table as an Optimystic binding, as {@link verifyIndexes} explains. The two messages are
+   * `plugin.blobsFor`'s documented refusals, which
+   * `packages/quereus-plugin-optimystic/test/blob-functions.spec.ts` pins.
    */
   bindingOptionsOfTable(db: Database, tableName: string, schemaName = 'main'): ParsedOptimysticOptions {
     const options = this.tryBindingOptionsOfTable(db, tableName, schemaName);
@@ -7050,15 +7046,23 @@ export class OptimysticModule implements VirtualTableModule<VirtualTable, Optimy
   }
 
   /**
-   * {@link bindingOptionsOfTable} without the refusals: `undefined` for a table neither this
-   * module's cache nor the engine's catalog knows, and for a catalog table another module owns.
-   * The whole derivation lives here; the throwing form above is a wrapper that names which of its
-   * two cases `undefined` meant.
+   * The whole binding derivation, and the one place it lives: read off the cached instance when a
+   * statement has already touched the table, and otherwise parsed straight from the engine's
+   * catalog entry ({@link parseTableSchema}) — which is the same derivation
+   * {@link instantiateTable} would perform, and the whole of what a binding depends on. `undefined`
+   * for a table neither this module's cache nor the engine's catalog knows, and for a catalog table
+   * another module owns.
    *
-   * For {@link getContentStore}, which follows `getBackingHost`'s rule — a module answers
-   * `undefined` for a table it does not own rather than throwing.
+   * Deliberately builds NO instance for an untouched table: an uninitialized one left in
+   * {@link tables} would make that table's first `connect` ignore the `tableSchema` Quereus supplies
+   * for it, which is the schema that path is documented to build from (the same reason
+   * {@link registerBridgeConnection} caches none). Nothing here reads storage or registers anything.
+   *
+   * Answering `undefined` rather than throwing is what {@link getContentStore} needs, following
+   * `getBackingHost`'s rule — a module answers `undefined` for a table it does not own.
+   * {@link bindingOptionsOfTable} is the throwing form, for the callers that want one.
    */
-  tryBindingOptionsOfTable(db: Database, tableName: string, schemaName = 'main'): ParsedOptimysticOptions | undefined {
+  private tryBindingOptionsOfTable(db: Database, tableName: string, schemaName = 'main'): ParsedOptimysticOptions | undefined {
     const cached = this.tables.get(`${schemaName}.${tableName}`.toLowerCase());
     if (cached) return cached.bindingOptions;
     const catalogEntry = db.schemaManager.findTable(tableName, schemaName);
@@ -7099,6 +7103,13 @@ export class OptimysticModule implements VirtualTableModule<VirtualTable, Optimy
    * on "has a reference column" would add a rule with no benefit and would deny a host the store
    * for a table it is about to add the column to. Revisit if the engine ever gives the answer a
    * meaning beyond the capability check.
+   *
+   * NOTE: every call builds a fresh store and a fresh {@link SqlBlobService} —
+   * `Table.getContentStore` (`@quereus/quereus/src/core/table-handle.ts`) caches nothing — and for
+   * a table no statement has touched it re-parses the catalog entry each time. Harmless where a
+   * host takes the store once, which is how the contract's own example reads, but the contract also
+   * anticipates a host calling it for each row of a `db.eval` loop; if that ever shows up, memoize
+   * the store per `schemaName.tableName` beside {@link tables} rather than caching the parse alone.
    */
   getContentStore(db: Database, schemaName: string, tableName: string): ContentStore | undefined {
     const options = this.tryBindingOptionsOfTable(db, tableName, schemaName);

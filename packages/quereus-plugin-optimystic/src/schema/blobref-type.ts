@@ -43,6 +43,14 @@ export const REGISTER_TYPES_REMEDY =
  * `collate nocase` on such a column outright, and makes `resolveDefaultCollation` fall it back
  * to BINARY under a non-BINARY session `default_collation`.
  *
+ * `isTextual: true` is set even though `@quereus/quereus/docs/module-content-store.md` advises a
+ * reference type leave it unset, because an `isTextual` primary-key column takes the store module's
+ * default key collation and a case-folding one could call two references equal. It cannot here:
+ * `judgeCanonical` in `packages/db-core/src/blob/blob-ref.ts` admits only the lowercase base32
+ * multibase prefix and only the canonical spelling of the CID it decodes to, so every value this
+ * type accepts is lowercase and no case-folding can conflate two of them. Revisit if a reference
+ * ever gains a second accepted spelling.
+ *
  * `collationAware` and `semanticOrdering` are both left unset. Unset `collationAware` keys a
  * `blobref` primary key under BINARY (`pkKeyCollationName` in
  * `@quereus/quereus/src/planner/analysis/comparison-collation.ts`), which is the order
@@ -60,6 +68,14 @@ export const BLOBREF_TYPE: LogicalType = {
 	// no content store, which is why `OptimysticModule.getContentStore` exists. Requires
 	// `physicalType: PhysicalType.TEXT`, which this type already has.
 	contentReference: true,
+	// What this type's values mean, for `computeDerivationStamp`
+	// (`@quereus/quereus/src/schema/derivation-stamp.ts`): an application type carrying no `version`
+	// denies a stamp to every maintained table whose body uses it, so its rows can never be reused.
+	// Nothing in this repository is affected today — the plugin provides no `getBackingHost`, so it
+	// keeps no stamp — but a maintained table in ANOTHER module's backing host over a `blobref`
+	// column would otherwise recompute every session. Bump it if `validate` or `compare` below ever
+	// change what a value means.
+	version: '1',
 	isTextual: true,
 	supportedCollations: [],
 	validate: (v: SqlValue) => v === null || isBlobRef(v),

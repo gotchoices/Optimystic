@@ -15,9 +15,10 @@
 import { expect } from 'chai';
 import { Database, QuereusError, StatusCode } from '@quereus/quereus';
 import type { SqlValue } from '@quereus/quereus';
-import { BLOB_PIECE_BYTES, BlobRefError } from '@optimystic/db-core';
-import { MemoryRawStorage } from '@optimystic/db-p2p';
-import type { ITransactor } from '@optimystic/db-core';
+import { BLOB_PIECE_BYTES, BlobRefError, rootPieceId } from '@optimystic/db-core';
+import { MemoryKVStore, MemoryPieceStore, MemoryRawStorage } from '@optimystic/db-p2p';
+import type { NodeStorage } from '@optimystic/db-p2p';
+import type { BlobRef, ITransactor } from '@optimystic/db-core';
 import register from '../dist/plugin.js';
 import { parsePinLabel } from '../dist/index.js';
 import { captureThrown, queryAll } from './query-helpers.js';
@@ -189,6 +190,52 @@ describe('blob SQL functions and plugin.blobs', function () {
 			await db.exec('commit');
 			expect(await plugin.blobs.pinsOf(ref), 'no row referenced it, so the commit released it')
 				.to.deep.equal([]);
+		} finally {
+			db.close();
+			await plugin.dispose();
+		}
+	});
+
+	it('binds to the network the session names when the put runs, not the one register saw', async () => {
+		// The README's promise under *Putting and reading the bytes*: "The network is resolved on
+		// first use, not when `register` returns, so you may still set the session's
+		// `default_vtab_args` afterwards." `plugin.blobs` keeps it by deriving its binding on EVERY
+		// use (`OptimysticModule.blobServiceForBinding` takes a thunk, not fixed options), and
+		// nothing else in the suite discriminates that from a binding frozen at registration.
+		const handed: NodeStorage[] = [];
+		const db = new Database();
+		const plugin = register(db, {
+			default_transactor: 'local',
+			default_key_network: 'registered',
+			enable_cache: false,
+			// One per transactor key (`CollectionFactory.storageFor`), which is `local:<keyNetwork>`,
+			// so the two networks' pieces land in two stores this test can tell apart.
+			storageFactory: () => {
+				const storage: NodeStorage = {
+					blocks: new MemoryRawStorage(),
+					pieces: new MemoryPieceStore(),
+					kv: new MemoryKVStore(),
+				};
+				handed.push(storage);
+				return storage;
+			},
+		} as unknown as Record<string, SqlValue>);
+		try {
+			for (const vtable of plugin.vtables) db.registerModule(vtable.name, vtable.module, vtable.auxData);
+			await db.exec(`pragma default_vtab_module = 'optimystic'`);
+
+			// Resolve the registered network first, so it is `handed[0]` and the assertion below can
+			// say which of the two the put reached.
+			expect((await plugin.blobs.stat(UNKNOWN_REF as BlobRef)).locality).to.equal('unknown');
+			expect(handed, 'the registered network').to.have.lengthOf(1);
+
+			await db.exec(`pragma default_vtab_args = '${JSON.stringify({ transactor: 'local', keyNetwork: 'session' })}'`);
+			const { ref } = await plugin.blobs.put(twoPieces());
+			const root = rootPieceId(ref);
+
+			expect(handed, 'a second transactor key, so a second storage').to.have.lengthOf(2);
+			expect(await handed[1]!.pieces.has(root), 'the put reached the network the pragma names').to.equal(true);
+			expect(await handed[0]!.pieces.has(root), 'and not the one register was configured with').to.equal(false);
 		} finally {
 			db.close();
 			await plugin.dispose();
