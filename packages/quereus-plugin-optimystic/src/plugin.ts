@@ -19,7 +19,7 @@ import { BLOBREF_TYPE } from './schema/blobref-type.js';
 import { createStampIdFunction } from './functions/transaction-id.js';
 import { createCommitOutlookFunction } from './functions/commit-outlook.js';
 import { createBlobLocalityFunction, createBlobSizeFunction } from './functions/blob-functions.js';
-import { SqlBlobService } from './optimystic-adapter/sql-blob-service.js';
+import type { SqlBlobService } from './optimystic-adapter/sql-blob-service.js';
 import { SqlBlobPins, parseUnstagedHoldingMs } from './optimystic-adapter/blob-pins.js';
 import { createLogger } from './logger.js';
 
@@ -137,10 +137,7 @@ export default function register(db: Database, config: Record<string, SqlValue> 
 	// use, not here, because a host may set the session's `default_vtab_args` after `register`
 	// returns — and because resolving it builds the libp2p node of a `network` transactor, which must
 	// not happen merely because the plugin was registered.
-	const blobs = new SqlBlobService(
-		() => collectionFactory.getBlobBackend(optimysticModule.defaultBindingOptions(db, config)),
-		txnBridge,
-	);
+	const blobs = optimysticModule.blobServiceForBinding(() => optimysticModule.defaultBindingOptions(db, config));
 	// Both functions read the default network: a scalar function has no table context. A host with
 	// tables on several networks reads `stat` through `plugin.blobsFor(table)` instead.
 	const blobLocalityFunc = createBlobLocalityFunction(blobs);
@@ -290,7 +287,7 @@ export default function register(db: Database, config: Record<string, SqlValue> 
 			// use; the binding is fixed at the table's declaration, so re-reading it per use would
 			// answer the same thing.
 			const options = optimysticModule.bindingOptionsOfTable(db, table, schema);
-			return new SqlBlobService(() => collectionFactory.getBlobBackend(options), txnBridge);
+			return optimysticModule.blobServiceForBinding(() => options);
 		},
 		/**
 		 * Hydrate Quereus's in-memory catalog from persisted Optimystic vtab

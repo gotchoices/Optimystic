@@ -67,6 +67,10 @@ export type { BlobRefColumn, ReferenceChange } from './schema/blob-reference-mai
 // `./plugin` too. A host needs none of this to USE the services — only to name their types.
 export { SqlBlobService } from './optimystic-adapter/sql-blob-service.js';
 export type { BlobBackend, SqlBlobBackendService } from './optimystic-adapter/collection-factory.js';
+// The same service seen through Quereus's content-store contract — what
+// `db.getTable(schema, table)!.getContentStore()` hands a host. Named here so a host can narrow
+// the `ContentStore` it gets back to reach the richer service on its `blobs`.
+export { OptimysticContentStore } from './optimystic-adapter/content-store.js';
 // The owner labels the plugin holds blob pins under, and the parser that reads one back — for a
 // host inspecting `plugin.blobs.pinsOf(ref)` or `listPins(prefix)`, which answer raw labels.
 export {

@@ -19,13 +19,15 @@ import type { LibP2PNodeOptions, ParsedOptimysticOptions, RowData, TransactionSt
 import type { BlobPathMode, NodeStorage } from '@optimystic/db-p2p';
 import { VirtualTable } from '@quereus/quereus';
 import { ConflictResolution, IndexConstraintOp, QuereusError, StatusCode, buildCheckConstraintSchema, buildColumnIndexMap, collectTableConstraintNames, columnDefToSchema, combineConjunctive, decodeIdxStr, equalitySeekKeyCount, equalityServesKeyColumn, rangeServesKeyColumn, shiftSchemaIndicesForDrop } from '@quereus/quereus';
-import type { VirtualTableModule, BaseModuleConfig, ColumnSchema, Database, DatabaseInternal, TableSchema, Row, FilterInfo, BestAccessPlanRequest, BestAccessPlanResult, IndexDescriptor, OrderingSpec, VirtualTableConnection, TableIndexSchema as IndexSchema, TableWrite, UniqueConstraintSchema, UpdateArgs, UpdateResult, SqlValue, SchemaChangeInfo, ModuleCostProfile, PredicateConstraint } from '@quereus/quereus';
+import type { VirtualTableModule, BaseModuleConfig, ColumnSchema, ContentStore, Database, DatabaseInternal, TableSchema, Row, FilterInfo, BestAccessPlanRequest, BestAccessPlanResult, IndexDescriptor, OrderingSpec, VirtualTableConnection, TableIndexSchema as IndexSchema, TableWrite, UniqueConstraintSchema, UpdateArgs, UpdateResult, SqlValue, SchemaChangeInfo, ModuleCostProfile, PredicateConstraint } from '@quereus/quereus';
 import { BlobReferenceTree, Tree } from '@optimystic/db-core';
 import { KeyRange, gateBlockIds, isCohortUnreachableRead } from '@optimystic/db-core';
 import type { BlobReferenceEntry, BlobScope, Collection, CollectionId, ITransactor, TreeAlreadyAppliedGuard, TreeReadView, TreeUnchangedGuard, TreeUpsertGuard } from '@optimystic/db-core';
 import { assertBlobRefTypeRegistered, isBlobRefColumn } from './schema/blobref-type.js';
 import { BlobReferenceMaintainer } from './schema/blob-reference-maintainer.js';
 import type { BlobRefColumn } from './schema/blob-reference-maintainer.js';
+import { OptimysticContentStore } from './optimystic-adapter/content-store.js';
+import { SqlBlobService } from './optimystic-adapter/sql-blob-service.js';
 import { blobReferenceOptions } from './optimystic-adapter/blob-scope-registration.js';
 import type { NetworkBinding } from './optimystic-adapter/blob-scope-registration.js';
 import { SchemaManager, checkConstraintToStored, columnSchemaToStored, columnSetKey, mergeIndexLists, positionAfterRemoving, repositionIndexColumns, storedToColumnSchema, uniqueConstraintKey, uniqueEnforcementTreeName, withCheckConstraint, withColumn, withoutCheckConstraint, withoutColumn } from './schema/schema-manager.js';
@@ -7030,8 +7032,10 @@ export class OptimysticModule implements VirtualTableModule<VirtualTable, Optimy
    * else's table as an Optimystic binding, as {@link verifyIndexes} explains.
    */
   bindingOptionsOfTable(db: Database, tableName: string, schemaName = 'main'): ParsedOptimysticOptions {
-    const cached = this.tables.get(`${schemaName}.${tableName}`.toLowerCase());
-    if (cached) return cached.bindingOptions;
+    const options = this.tryBindingOptionsOfTable(db, tableName, schemaName);
+    if (options) return options;
+    // Only on the refusal path, and only to say WHICH refusal it is: the lookup above answers
+    // `undefined` for both, where `plugin.blobsFor`'s two documented messages differ.
     const catalogEntry = db.schemaManager.findTable(tableName, schemaName);
     if (!catalogEntry) {
       throw new QuereusError(
@@ -7039,13 +7043,67 @@ export class OptimysticModule implements VirtualTableModule<VirtualTable, Optimy
         StatusCode.ERROR,
       );
     }
-    if (!this.ownsTable(db, catalogEntry)) {
-      throw new QuereusError(
-        `'${schemaName}.${tableName}' is not an Optimystic table (module '${catalogEntry.vtabModuleName}').`,
-        StatusCode.ERROR,
-      );
-    }
+    throw new QuereusError(
+      `'${schemaName}.${tableName}' is not an Optimystic table (module '${catalogEntry.vtabModuleName}').`,
+      StatusCode.ERROR,
+    );
+  }
+
+  /**
+   * {@link bindingOptionsOfTable} without the refusals: `undefined` for a table neither this
+   * module's cache nor the engine's catalog knows, and for a catalog table another module owns.
+   * The whole derivation lives here; the throwing form above is a wrapper that names which of its
+   * two cases `undefined` meant.
+   *
+   * For {@link getContentStore}, which follows `getBackingHost`'s rule — a module answers
+   * `undefined` for a table it does not own rather than throwing.
+   */
+  tryBindingOptionsOfTable(db: Database, tableName: string, schemaName = 'main'): ParsedOptimysticOptions | undefined {
+    const cached = this.tables.get(`${schemaName}.${tableName}`.toLowerCase());
+    if (cached) return cached.bindingOptions;
+    const catalogEntry = db.schemaManager.findTable(tableName, schemaName);
+    if (!catalogEntry || !this.ownsTable(db, catalogEntry)) return undefined;
     return this.parseTableSchema(catalogEntry);
+  }
+
+  /**
+   * The blob service of one network — the ONE place a {@link SqlBlobService} is built, so
+   * `plugin.blobs`, `plugin.blobsFor(table)` and {@link getContentStore} cannot come to differ
+   * about how a service is built.
+   *
+   * @param bindingOf The network's binding, derived on each use rather than taken once: that is
+   *   what lets `plugin.blobs` follow a session `default_vtab_args` the host sets AFTER `register`
+   *   returns. A caller that has already read a table's fixed binding passes `() => options`.
+   */
+  blobServiceForBinding(bindingOf: () => ParsedOptimysticOptions): SqlBlobService {
+    return new SqlBlobService(() => this.collectionFactory.getBlobBackend(bindingOf()), this.txnBridge);
+  }
+
+  /**
+   * The content store that keeps this table's `blobref` content outside its rows — Quereus's
+   * narrower view of the same service `plugin.blobsFor(tableName)` hands out
+   * (`@quereus/quereus/docs/module-content-store.md`, docs/blobs.md §SQL). Reached by a host as
+   * `db.getTable('main', 'Attachment')!.getContentStore()`.
+   *
+   * Synchronous and does no I/O, as the contract requires: every store method is already
+   * asynchronous and {@link SqlBlobService} resolves its network lazily on each call.
+   *
+   * Builds NO table instance, for the reason {@link tryBindingOptionsOfTable} documents, so a table
+   * no statement has touched still answers a store. Runs no SQL on `db` either — a host may call
+   * this from inside its own `db.eval` loop.
+   *
+   * NOTE: accepted tradeoff — a store is answered for EVERY table this module owns, whether or not
+   * it has a `blobref` column today, where the contract says to return `undefined` for a table that
+   * keeps no content outside its rows. A reference means something only in the network whose
+   * machines hold the bytes, so the store belongs to the network rather than to the column; gating
+   * on "has a reference column" would add a rule with no benefit and would deny a host the store
+   * for a table it is about to add the column to. Revisit if the engine ever gives the answer a
+   * meaning beyond the capability check.
+   */
+  getContentStore(db: Database, schemaName: string, tableName: string): ContentStore | undefined {
+    const options = this.tryBindingOptionsOfTable(db, tableName, schemaName);
+    if (options === undefined) return undefined;
+    return new OptimysticContentStore(this.blobServiceForBinding(() => options));
   }
 
   /**

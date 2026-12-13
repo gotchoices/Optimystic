@@ -1,7 +1,7 @@
 description: Our large-file design still lists one planned feature: letting an ordinary binary column quietly keep big values outside the row. Quereus has since adopted a rule that says values should not behave differently just because they are big, which contradicts that plan, so someone has to decide whether we still want it.
 prereq: the-plugin-offers-its-blobs-through-quereus-s-content-store
 architecture: docs/blobs.md#sql
-files: docs/blobs.md (§SQL, "Two further steps build on the explicit type"; and the status paragraph's closing sentences), @quereus/quereus/docs/module-content-store.md (its rule 2, and its *Rejected alternatives*)
+files: docs/blobs.md (§SQL, "One further step builds on the explicit type"; and the status paragraph's closing sentences), @quereus/quereus/docs/module-content-store.md (its rule 2, and its *Rejected alternatives*)
 needs: decision
 question: Does our large-file design still plan to store big ordinary binary values outside the row automatically, or does that plan come out of the document?
 options:
@@ -21,7 +21,7 @@ Blocked because the specification contradicts itself: `docs/blobs.md` lists a pl
 
 ## The contradiction
 
-`docs/blobs.md` §SQL closes with "Two further steps build on the explicit type and are separate work", and the first of the two is:
+`docs/blobs.md` §SQL closes with "One further step builds on the explicit type and is separate work" — the streaming step beside it has since been built — and that one step is:
 
 > **Out-of-line storage of plain `blob` values.** A `blob` value over a threshold is stored as a blob and its reference kept in the row, invisibly to SQL. This removes the size limit and most of the cost for existing schemas, but a row read then depends on a fetch.
 

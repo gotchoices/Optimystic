@@ -54,6 +54,12 @@ export const REGISTER_TYPES_REMEDY =
 export const BLOBREF_TYPE: LogicalType = {
 	name: BLOBREF_TYPE_NAME,
 	physicalType: PhysicalType.TEXT,
+	// The value is a reference to content the table's module keeps OUTSIDE the row
+	// (`@quereus/quereus/docs/module-content-store.md`). Nothing in planning or row execution reads
+	// this; its one reader is the DDL check that refuses such a column on a table whose module has
+	// no content store, which is why `OptimysticModule.getContentStore` exists. Requires
+	// `physicalType: PhysicalType.TEXT`, which this type already has.
+	contentReference: true,
 	isTextual: true,
 	supportedCollations: [],
 	validate: (v: SqlValue) => v === null || isBlobRef(v),
