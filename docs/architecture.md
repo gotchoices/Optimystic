@@ -382,6 +382,7 @@ Instrumentation is built on the `debug` library (see [debugging.md](debugging.md
 | [partition-healing.md](partition-healing.md) | Partition-induced invariant reconciliation: two-tier intent/invariant rules, deterministic application-defined merge |
 | [blobs.md](blobs.md) | Large values (proposed design, not implemented): content-addressed pieces stored and moved outside transactions, kept alive by the rows that reference them |
 | [offline-sync.md](offline-sync.md) | Offline mode (design; stages 1–3 implemented): SQL commits acknowledged once queued locally, optionally journaled, drained to the network in order with per-transaction status |
+| [schema-migration.md](schema-migration.md) | Schema changes on a running network: how a change reaches other machines, what a new release reads of older data, and the open design (who may migrate, versions, lenses) |
 | [correctness.md](correctness.md) | Formal safety and liveness properties |
 | [internals.md](internals.md) | Developer guide: data flow, invariants, pitfalls |
 | [debugging.md](debugging.md) | DEBUG namespaces and logging conventions |
