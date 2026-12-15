@@ -550,6 +550,63 @@ describe('a table\'s blob reference tree follows its rows', function () {
 		}
 	});
 
+	describe('a column of the engine\'s built-in contentref type', () => {
+		it('is maintained in the reference tree as a blobref column is', async () => {
+			const uri = 'tree://blobrefs/contentref-rows';
+			const storage = new MemoryRawStorage();
+			const { db, plugin } = createDb(storage);
+			try {
+				await db.exec(`create table T (Id integer primary key, C contentref null) using optimystic('${uri}')`);
+				await db.exec(`insert into T (Id, C) values (1, '${REF_A}'), (2, '${REF_B}'), (3, null)`);
+				await db.exec(`update T set C = '${REF_C}' where Id = 2`);
+				await db.exec('delete from T where Id = 1');
+				await expectTreeMatchesRows(db, plugin, storage, uri, 'after writes to a contentref column', { entries: 1 });
+			} finally {
+				db.close();
+				await plugin.dispose();
+			}
+		});
+
+		it('refuses a value that is not a blob reference when the row is written', async () => {
+			const uri = 'tree://blobrefs/contentref-malformed';
+			const storage = new MemoryRawStorage();
+			const { db, plugin } = createDb(storage);
+			try {
+				await db.exec(`create table T (Id integer primary key, C contentref null) using optimystic('${uri}')`);
+				const refusal = await captureThrown(() => db.exec(`insert into T (Id, C) values (1, 'mem1-not-a-blob-reference')`));
+				expect(refusal.message).to.include('is not a blob reference');
+				expect(await queryAll(db, 'select Id from T'), 'the refused row is not written').to.deep.equal([]);
+				await expectTreeMatchesRows(db, plugin, storage, uri, 'after the refused insert', { entries: 0 });
+			} finally {
+				db.close();
+				await plugin.dispose();
+			}
+		});
+
+		it('allows a re-declare that moves a column between blobref and contentref', async () => {
+			const uri = 'tree://blobrefs/contentref-redeclare';
+			const storage = new MemoryRawStorage();
+			const first = createDb(storage);
+			try {
+				await first.db.exec(`create table T (Id integer primary key, Content blobref null) using optimystic('${uri}')`);
+				await first.db.exec(`insert into T (Id, Content) values (1, '${REF_A}')`);
+			} finally {
+				first.db.close();
+				await first.plugin.dispose();
+			}
+
+			const second = createDb(storage);
+			try {
+				await second.db.exec(`create table T (Id integer primary key, Content contentref null) using optimystic('${uri}')`);
+				await second.db.exec(`insert into T (Id, Content) values (2, '${REF_B}')`);
+				await expectTreeMatchesRows(second.db, second.plugin, storage, uri, 'after re-declaring the column contentref', { entries: 2 });
+			} finally {
+				second.db.close();
+				await second.plugin.dispose();
+			}
+		});
+	});
+
 	describe('the refusals that keep the tree describing real rows', () => {
 		it('refuses a re-declare that turns a persisted text column into blobref', async () => {
 			const uri = 'tree://blobrefs/redeclare-to';
@@ -567,7 +624,7 @@ describe('a table\'s blob reference tree follows its rows', function () {
 			try {
 				const refusal = await captureThrown(() => second.db.exec(
 					`create table T (Id integer primary key, Content blobref null) using optimystic('${uri}')`));
-				expect(refusal.message).to.include(`Cannot re-declare column 'Content' of table 'main.T' to or from blobref`);
+				expect(refusal.message).to.include(`Cannot re-declare column 'Content' of table 'main.T' to or from a blob reference type`);
 			} finally {
 				second.db.close();
 				await second.plugin.dispose();

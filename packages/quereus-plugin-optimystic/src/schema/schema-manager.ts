@@ -975,7 +975,9 @@ export function mergePersistedSchemas(
  * hold what it says — the write-side precondition of `BlobReferenceMaintainer` in
  * `./blob-reference-maintainer.ts`. Two shapes, judged against the record's columns:
  *
- * - a column the record and `incoming` both have, where exactly one side is `blobref`. Turning a
+ * - a column the record and `incoming` both have, where exactly one side holds blob references
+ *   (`blobref` or `contentref`, {@link isBlobRefColumn}; moving between those two is allowed, since
+ *   the rows and their entries stay as they are). Turning a
  *   `text` column that holds references into `blobref` over existing rows would give committed
  *   references with no entries; turning one the other way would leave entries for a column nothing
  *   maintains.
@@ -1000,7 +1002,7 @@ function assertBlobRefColumnsKept(incoming: PersistedTableSchema, persisted: Per
 		}
 		if (now !== undefined) {
 			throw new Error(
-				`Cannot re-declare column '${column.name}' of table '${recordTableName(incoming)}' to or from blobref: `
+				`Cannot re-declare column '${column.name}' of table '${recordTableName(incoming)}' to or from a blob reference type: `
 				+ `its rows' blob references would need rewriting. Drop and re-create the table.`
 			);
 		}

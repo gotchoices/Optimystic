@@ -6101,8 +6101,39 @@ export class OptimysticModule implements VirtualTableModule<VirtualTable, Optimy
     db.schemaManager.getChangeNotifier().addListener(event => {
       if (event.type === 'table_modified' && this.ownsTable(db, event.newObject)) {
         this.followTableTags(event.oldObject, event.newObject);
+      } else if (event.type === 'schema_removed') {
+        this.forgetRemovedSchema(db, event.schemaName);
       }
     });
+  }
+
+  /**
+   * A schema was removed from `db` (`SchemaManager.removeSchema`, the host-side detach): forget this
+   * module's instances of its tables, as Quereus forgets its own per-table state. The engine fires no
+   * per-table event for it, only this one, after the schema's tables are already gone from its catalog,
+   * so the instances are found by the schema each was declared in — compared on the instance's own
+   * `schemaName` rather than on the prefix of its key, which a dot inside a schema or table name would
+   * make ambiguous.
+   *
+   * A detach is not a drop: nothing in storage or the catalog record is touched, and no scope leaves
+   * the blob registry, so attaching the schema again and hydrating finds every table as it was. What is
+   * released is what {@link OptimysticVirtualTable.releaseRegistrations} releases — the change
+   * subscription and network watches, the materialized-view follower's registration, the commit-report
+   * naming and the offline policy — and the instance itself, so a table re-created under the same name
+   * is built afresh rather than refused as already existing. An offline entry already queued for such a
+   * table still drains: the drain commits through the collections it sealed, which stay registered.
+   *
+   * Only instances whose `Database` is `db`: one module can serve several `Database`s, and a schema
+   * of the same name in another stays as it is.
+   */
+  private forgetRemovedSchema(db: Database, schemaName: string): void {
+    const removed = schemaName.toLowerCase();
+    for (const [tableKey, table] of [...this.tables]) {
+      if (table.db !== db || table.schemaName.toLowerCase() !== removed) continue;
+      this.tables.delete(tableKey);
+      table.releaseRegistrations();
+      log('schema_removed(%s): released instance %s', schemaName, tableKey);
+    }
   }
 
   /** Whether `schema` is a table of this module, judged as the engine resolves its module. */

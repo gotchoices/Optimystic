@@ -170,8 +170,10 @@ export class BlobReferenceMaintainer {
 	}
 
 	/**
-	 * The cell as a reference. The engine validates every written value through the type
-	 * (`BLOBREF_TYPE` in `./blobref-type.ts`), so this is unreachable through SQL; it is what keeps a
+	 * The cell as a reference. A `blobref` column's values are validated by the engine through the
+	 * type (`BLOBREF_TYPE` in `./blobref-type.ts`), so for one this is unreachable through SQL. A
+	 * `contentref` column's are not — the engine's built-in type accepts any text — so for one this IS
+	 * the refusal of a malformed value, raised as the statement stages the row. Either way it keeps a
 	 * malformed value out of the tree whatever path delivered the row.
 	 */
 	private referenceOf(cell: SqlValue, column: BlobRefColumn): BlobRef {

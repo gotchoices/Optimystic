@@ -433,8 +433,39 @@ export class MaterializedViewFollower implements ExternalChangeFollower {
 				this.warnIfUntold(event.newObject);
 			} else if (event.type === 'materialized_view_removed' && isMaintainedTable(event.oldObject)) {
 				this.returnDebt(event.oldObject);
+			} else if (event.type === 'schema_removed') {
+				this.forgetSchema(event.schemaName);
 			}
 		});
+	}
+
+	/**
+	 * A schema was removed (`SchemaManager.removeSchema`, the host-side detach), which fires no
+	 * per-object event: forget every view and table of it held here by name, so a view or table
+	 * re-created under the same name after the schema is attached again starts with no debt, no failure
+	 * backoff and no warning already given. A view elsewhere that read one of its tables is marked stale
+	 * by Quereus itself, which a rebuild would not repair, so no debt is returned for it.
+	 *
+	 * Views and tables are matched on the schema name they carry, never on the key's text. The one
+	 * exception is the warn-once pairs, which hold only text: a pair is dropped when either side starts
+	 * with the schema's name, which at worst forgets a pair of another schema whose name extends this
+	 * one's past a dot, costing one repeated warning.
+	 */
+	private forgetSchema(schemaName: string): void {
+		const removed = schemaName.toLowerCase();
+		const inSchema = (name: { readonly schemaName: string }) => name.schemaName.toLowerCase() === removed;
+		const views = [...this.owed.entries(), ...[...this.deferred.entries()].map(([key, { view }]) => [key, view] as const)];
+		for (const [key, view] of views) {
+			if (inSchema(view)) this.forgetView(key);
+		}
+		for (const { name } of [...this.tables.values()]) {
+			if (inSchema(name)) this.unfollowTable(name);
+		}
+		const prefix = `${removed}.`;
+		for (const pair of [...this.warned]) {
+			const [view, table] = pair.split('|');
+			if (view?.startsWith(prefix) || table?.startsWith(prefix)) this.warned.delete(pair);
+		}
 	}
 
 	/**

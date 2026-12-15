@@ -396,6 +396,8 @@ create table Attachment (
 );
 ```
 
+**The engine's built-in `contentref` is a blob reference column too.** Quereus 6.3.0 adds a standard reference type, `contentref` (`CONTENT_REFERENCE_TYPE` in `@quereus/quereus/src/types/content-reference-type.ts`), so one schema runs against any module with a content store. On a table of this module its values are blob references, since that is the only reference this module's store issues, so `isBlobRefColumn` in `packages/quereus-plugin-optimystic/src/schema/blobref-type.ts` treats a `contentref` column exactly as a `blobref` one: it is maintained in the table's reference tree and held by every rule below that guards a `blobref` column. Left unrecognised, its rows would name blobs no reference tree lists, and the reclaim pass (§[Lifetime](#lifetime)) would give them back. The one difference is where a malformed value is refused: `contentref` accepts any text, so text that is not a reference passes the engine and is refused as the row is staged, by `BlobReferenceMaintainer`'s own parse, as a type mismatch naming the column. A re-declare may move a column between the two types, since the rows and their entries stay the same.
+
 ```ts
 const { ref, size } = await plugin.blobs.put(fileStream);
 await db.exec('insert into Attachment (Id, Name, ByteSize, Content) values (?, ?, ?, ?)', [id, name, size, ref]);

@@ -10,7 +10,7 @@
  * otherwise make the column a BLOB column, whose row codec base64-DECODES every stored string.
  */
 
-import { BINARY_COLLATION, PhysicalType, QuereusError, StatusCode } from '@quereus/quereus';
+import { BINARY_COLLATION, CONTENT_REFERENCE_TYPE, PhysicalType, QuereusError, StatusCode } from '@quereus/quereus';
 import type { LogicalType, SqlValue } from '@quereus/quereus';
 import { isBlobRef } from '@optimystic/db-core';
 
@@ -97,9 +97,32 @@ export interface BlobRefColumnShape {
 	readonly affinity?: string;
 }
 
-/** Whether a column, in either shape, is a blobref column. */
+/**
+ * The engine's built-in reference type's name, upper-cased: `CONTENT_REFERENCE_TYPE` is the one
+ * built-in spelled lower-case (`contentref`), and both the engine's column and a catalog record
+ * carry that raw spelling, so the comparison is made case-insensitively, as the type registry makes it.
+ */
+const CONTENT_REFERENCE_TYPE_KEY = CONTENT_REFERENCE_TYPE.name.toUpperCase();
+
+/**
+ * Whether a column, in either shape, holds blob references: declared `blobref`, or declared with the
+ * engine's built-in `contentref` (`@quereus/quereus/docs/module-content-store.md` §The standard type).
+ *
+ * On a table of this module the two hold the same values — the only references this module's content
+ * store issues are blob references — so a `contentref` column is maintained exactly as a `blobref` one
+ * is: its reference tree keeps its blobs alive, and every rule that guards a `blobref` column guards it.
+ * Not recognising it would let the reclaim pass give back blobs its rows still name. The one
+ * difference is where a malformed value is refused: `contentref` validates text and nothing more, so
+ * text that is not a blob reference passes the engine and is refused when the row is staged, by the
+ * maintainer's own parse (`BlobReferenceMaintainer` in
+ * `packages/quereus-plugin-optimystic/src/schema/blob-reference-maintainer.ts`).
+ */
 export function isBlobRefColumn(column: BlobRefColumnShape): boolean {
-	return column.logicalType?.name === BLOBREF_TYPE_NAME || column.affinity === BLOBREF_TYPE_NAME;
+	return isBlobRefTypeName(column.logicalType?.name) || isBlobRefTypeName(column.affinity);
+}
+
+function isBlobRefTypeName(name: string | undefined): boolean {
+	return name === BLOBREF_TYPE_NAME || name?.toUpperCase() === CONTENT_REFERENCE_TYPE_KEY;
 }
 
 /** The fields {@link assertBlobRefTypeRegistered} needs of a stored column record. */
