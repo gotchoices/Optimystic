@@ -58,10 +58,13 @@ const EXPECTED_ROUTES = new Map([
 	['@optimystic/db-p2p/rn', 'packages/db-p2p/dist/src/rn.js'],
 ]);
 
+/** The native LevelDB binding the host app installs; never bundled from here. */
+const RN_LEVELDB = '@optimystic/rn-leveldb';
+
 /** Printed on every passing run, so a green check is never read as "works on a phone". */
 const DISCLAIMER =
 	'Checked: Metro bundles the React Native entry with the React Native 0.83 toolchain, and legacy Hermes compiles it.\n' +
-	'Not checked: running it, globals and polyfills, native modules (rn-leveldb), or anything on a device.';
+	'Not checked: running it, globals and polyfills, native modules (@optimystic/rn-leveldb), or anything on a device.';
 
 /** `hermesc` names positions in the bundle, e.g. `C:\...\bundle.js:803:25: error: ...`. */
 const BUNDLE_POSITION_RE = /bundle\.js:(\d+):(\d+)/g;
@@ -180,8 +183,8 @@ function bundleFailureHint(error) {
 			'row for it — add the row there and the matching alias in packages/rn-bundle-check/metro.config.cjs — ' +
 			'or the package importing it is not React-Native-safe and must not be reachable from the React Native entry.';
 	}
-	if (target === 'rn-leveldb' || target.startsWith('rn-leveldb/')) {
-		return 'rn-leveldb is a native module the host app installs and passes in: @optimystic/db-p2p-storage-rn ' +
+	if (target === RN_LEVELDB || target.startsWith(`${RN_LEVELDB}/`)) {
+		return `${RN_LEVELDB} is a native module the host app installs and passes in: @optimystic/db-p2p-storage-rn ` +
 			'must never import it statically (see packages/db-p2p-storage-rn/src/rn-opener.ts).';
 	}
 	return undefined;

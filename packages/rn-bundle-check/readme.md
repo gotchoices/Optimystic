@@ -32,7 +32,7 @@ On the Windows machine it was built on (measured 2026-09-17), a passing `yarn ch
 Nothing is executed. A passing run says nothing about:
 
 - **Globals and polyfills.** A missing `TextDecoder`, or Node's `Buffer` used where Hermes has none, still passes.
-- **Native modules.** `rn-leveldb` is never bundled: `@optimystic/db-p2p-storage-rn` has the host app pass its constructors in (`packages/db-p2p-storage-rn/src/rn-opener.ts`).
+- **Native modules.** `@optimystic/rn-leveldb` is never bundled: `@optimystic/db-p2p-storage-rn` has the host app pass its constructors in (`packages/db-p2p-storage-rn/src/rn-opener.ts`).
 - **Anything on a device.**
 
 Running the bundle under a Hermes runtime is parked as the backlog ticket `feat-rn-bundle-runs-under-hermes`.

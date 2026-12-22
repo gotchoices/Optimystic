@@ -45,7 +45,7 @@ const makeTransform = (): Transform => ({ insert: makeBlock(blockId) });
 // promote atomicity + the exact missing-pend error, clone-on-store/read (now
 // structural via the byte boundary), drain-before-yield iteration, the
 // BlockStorage parity slice, and the flush-then-reopen case. Runs against
-// `classic-level`; production uses `rn-leveldb`, both satisfy `LevelDBLike`.
+// `classic-level`; production uses `@optimystic/rn-leveldb`, both satisfy `LevelDBLike`.
 // Each case gets a fresh file-backed db in an isolated temp dir; cleanup closes
 // the storage (which applies what it still holds and disarms its timers, which
 // must not fire on a closed handle), then the handle. reopen closes the handle
@@ -205,7 +205,7 @@ describe('LevelDB store specifics', () => {
 // ---------------------------------------------------------------------------
 // Text reads. Every stored value is read back as the text its UTF-8 bytes
 // decode to, decoded by the binding in native code (`classic-level`'s `utf8`
-// encoding here, `rn-leveldb`'s `getStr` and `valueStr` on a phone), so data an
+// encoding here, `@optimystic/rn-leveldb`'s `getStr` and `valueStr` on a phone), so data an
 // earlier build wrote reads unchanged and no read reaches a JavaScript
 // `TextDecoder`. Hermes's own decoder is not under test here; a device profile
 // covers it.

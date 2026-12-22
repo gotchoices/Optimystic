@@ -113,18 +113,18 @@ const BLOCK_SCOPED_TAGS: readonly number[] = [
  * `durability` is `'power-loss'`. Nothing this package writes bypasses a batch, so no unsynced
  * direct write can sit in an old log file outside the journal's reach.
  *
- * `rn-leveldb` cannot sync today, so on a phone the store reports `'process-crash'` and the backend
- * applies each group at once as one unsynced batch, never journaling: a group lands whole or not
- * at all, and the ordering half of the contract arrives with the binding change and nothing here.
+ * On a handle that cannot sync the store reports `'process-crash'` and the backend applies each
+ * group at once as one unsynced batch, never journaling: a group lands whole or not at all, but
+ * the ordering half of the contract is not kept across a power cut.
  *
  * The handle is shared with `LevelDBKVStore`, `LevelDBPieceStore` and `loadOrCreateRNPeerKey`, so
  * there is no `close` here: the host closes the handle after `storage.close()` has resolved.
  */
 export class LevelDBJournalStore implements JournalStore<string> {
-	// NOTE: `'process-crash'` holds only while the handle cannot sync (flush contract rule 3 is then
+	// NOTE: `'process-crash'` holds only for a handle that cannot sync (flush contract rule 3 is then
 	// not kept across a power cut: LevelDB's recovery skips a damaged log record and keeps the ones
-	// after it, and no apply is synced). The synced path is built and tested over `classic-level`;
-	// `react-native-storage-syncs-once-rn-leveldb-can` is the binding change that turns it on.
+	// after it, and no apply is synced). Both production bindings can sync, so that is a test handle,
+	// or a host that passed the unscoped `rn-leveldb` 3.11 in (the `NOTE:` at the adapter's `canSync`).
 	readonly durability: StoreDurability;
 
 	// NOTE: identity is the HANDLE object, so two handles opened over the same LevelDB PATH read
@@ -238,7 +238,7 @@ export class LevelDBJournalStore implements JournalStore<string> {
 	 * Idempotent: a block with no keys scans nothing and writes an empty batch.
 	 */
 	// NOTE: scan-then-delete, one key at a time, because `LevelDBWriteBatchLike` has no range delete
-	// (neither does `rn-leveldb`). The scan is bounded by what the block holds, and a delete is never
+	// (neither does `@optimystic/rn-leveldb`). The scan is bounded by what the block holds, and a delete is never
 	// on a read or commit path; if a sweep of a store with very long block histories ever shows up as
 	// slow, batch the ranges in chunks rather than holding every key of a block at once.
 	async deleteBlock(blockId: BlockId): Promise<void> {

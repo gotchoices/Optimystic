@@ -109,7 +109,7 @@ function installPublishedBuild(dir, version) {
 	}, null, '\t'));
 	// npm, not yarn: this directory is outside the workspace and must resolve exactly as a consumer's
 	// install of the published packages would. `--legacy-peer-deps` because the React Native backend
-	// names `rn-leveldb` as a peer, which names React Native, and nothing here runs either; the one
+	// names `@optimystic/rn-leveldb` as a peer, which names React Native, and nothing here runs either; the one
 	// peer the writer does need, Quereus, is listed above at the plugin's published range.
 	run('npm install --no-audit --no-fund --legacy-peer-deps --loglevel=error', [], dir);
 }

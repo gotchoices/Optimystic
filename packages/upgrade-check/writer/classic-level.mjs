@@ -3,14 +3,14 @@
  * so the React Native backend can run under Node — the stand-in that package's own suite uses
  * (`test/classic-level-driver.ts` there). The keys and values the backend stores come from that
  * package, not from which LevelDB binding writes them, so data written through this reads the same
- * as data a phone wrote through `rn-leveldb`.
+ * as data a phone wrote through `@optimystic/rn-leveldb`.
  *
  * Plain JavaScript because the writer runs it inside a published build's scratch install, and the
  * reader imports the same file (typed by `classic-level.d.mts`) so the two cannot drift. It keeps
  * `put` and `delete` whatever the current `LevelDBLike` declares: the published builds that wrote
  * each write directly call them, and the writer runs those builds over this handle. Its text reads
  * (`getText`, `textIterator`) ask `classic-level` for the `utf8` value encoding, which it decodes in
- * native code as `rn-leveldb` does, so the reader proves data each release wrote reads unchanged
+ * native code as `@optimystic/rn-leveldb` does, so the reader proves data each release wrote reads unchanged
  * through the path a phone takes.
  */
 

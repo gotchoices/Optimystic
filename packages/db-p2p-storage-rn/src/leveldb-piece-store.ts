@@ -61,8 +61,8 @@ export async function measurePieces(db: LevelDBLike): Promise<number> {
  * unsynced when it switches (`leveldb-like.ts`). With 256 KiB pieces and a 4 MiB write buffer the log
  * switches every few pieces, so unsynced puts and one synced write at the flush would not cover the
  * pieces in older files; holding the pieces in memory until the flush would hold a whole blob.
- * `rn-leveldb` cannot sync, so on a phone the store reports `'process-crash'` and writes every batch
- * unsynced, exactly as the block store does.
+ * A handle that cannot sync gets `'process-crash'` and every batch written unsynced, exactly as the
+ * block store does.
  *
  * There is no `close`: the handle is shared, and the host closes it after the node has stopped. The
  * store holds nothing in memory to release.
@@ -90,7 +90,7 @@ export class LevelDBPieceStore implements IPieceStore {
 
 	/** Both adapters return a fresh array per read (`rn-opener.ts` over the buffer the native read allocated, the test driver a copy), which no one else holds. */
 	// NOTE: an empty blob is a zero-length piece. `classic-level` reads a zero-length value back as an
-	// empty array; whether `rn-leveldb`'s `getBuf` does, or answers `null` as for an absent key, has not
+	// empty array; whether `@optimystic/rn-leveldb`'s `getBuf` does, or answers `null` as for an absent key, has not
 	// been run on a device. If it answers `null`, `get` reads an empty piece as absent while `has` says
 	// present: answer an empty array here when the size key holds 0.
 	async get(id: PieceId): Promise<Uint8Array | undefined> {

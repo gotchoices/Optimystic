@@ -15,14 +15,17 @@ on-device LevelDB. Provides:
   first run and persists it in the same LevelDB, giving the RN peer a
   stable, restart-surviving identity.
 - **`openOptimysticRNDb` / `wrapRNLevelDB`** — open/wrap helpers that adapt
-  the native `rn-leveldb` handle to the internal key/value interface.
+  the native `@optimystic/rn-leveldb` handle to the internal key/value interface.
 
 ## Peer dependency
 
-The native store is [`rn-leveldb`](https://www.npmjs.com/package/rn-leveldb),
-declared as a **peer dependency** — the host app installs and pins the
+The native store is [`@optimystic/rn-leveldb`](https://www.npmjs.com/package/@optimystic/rn-leveldb)
+3.12 or later, declared as a **peer dependency** — the host app installs and pins the
 version it needs (same approach as `@nativescript-community/sqlite` for the
-`-storage-ns` package). This package never imports `rn-leveldb` directly;
+`-storage-ns` package). It is the binding formerly published as `rn-leveldb`,
+whose 3.11 cannot sync a write; pass the old binding's constructors in and the
+storage would report surviving a power cut while writing unsynced. This
+package never imports the binding directly;
 the caller passes the `LevelDB` constructor (wrapped as an open function) in,
 which keeps the package's unit tests runnable under plain Node (the tests use
 `classic-level` as a Node LevelDB surrogate).
@@ -36,7 +39,7 @@ import {
   levelDbNodeStorage,
   loadOrCreateRNPeerKey,
 } from '@optimystic/db-p2p-storage-rn';
-import { LevelDB, LevelDBWriteBatch } from 'rn-leveldb';
+import { LevelDB, LevelDBWriteBatch } from '@optimystic/rn-leveldb';
 
 const db = openOptimysticRNDb({
   openFn: (name, createIfMissing, errorIfExists) =>
@@ -140,7 +143,7 @@ in that group's batch, so the move is atomic across crashes.
 Every stored value but a blob piece is JSON text or an action id, written as
 `TextEncoder` output (native in Hermes). Every read of one — a block, a
 transform, metadata, a proof, a revision's action id, a key-value record — asks
-`rn-leveldb` for the value as a string (`getStr`, and `valueStr` on an
+`@optimystic/rn-leveldb` for the value as a string (`getStr`, and `valueStr` on an
 iterator), which the binding decodes from UTF-8 in native code. No read reaches
 a JavaScript `TextDecoder`, which Hermes provides only as a polyfill and which a
 device profile of an offline save on an older phone measured as the largest
@@ -185,9 +188,8 @@ and the overlay. Existing databases need no migration.
 construct one when they load, and this package still decodes keys with it:
 block and action ids out of a key in a listing (`listPendingTransactions`,
 `listBlockIds`, the key-value store's `list`), since a key is binary and the
-binding's text reads are defined only for UTF-8. Once `rn-leveldb` can sync a
-batch, journal recovery at open will decode each journal record's keys with it
-too, at open only.
+binding's text reads are defined only for UTF-8, and journal recovery at open
+decodes each journal record's keys with it.
 
 ## Durability
 
@@ -196,24 +198,9 @@ write made since the last flush to the journal backend as **one group**, and
 every write this package makes to LevelDB is one `WriteBatch` — the handle
 surface has no single put or delete — so a group lands whole or not at all.
 
-What a crash loses today, with `rn-leveldb` 3.11:
-
-| Crash | Lost |
-|---|---|
-| the app's process | a group not yet flushed, still in memory, whole; nothing a flush has resolved for |
-| a power cut or operating-system crash | any write the operating system has not yet written out, whatever the window; a later group may survive while an earlier one is lost |
-
-The second row is the binding's: `rn-leveldb` writes every batch with LevelDB's
-default options, which hand the bytes to the operating system without syncing,
-and offers no way to ask for a sync. So `LevelDBRawStorage` reports
-`durability: 'process-crash'`, the backend applies each group at once as one
-unsynced batch and journals nothing, every `flush({ withinMs })` is treated as
-strict, and the node's start-up line says such a store cannot keep the window.
-
-The synced path is built, and it runs in this package's suite over
-`classic-level`, which can sync. On a handle whose `canSync` is true the
-backend journals: a relaxed `flush({ withinMs })` — what a node uses for a write
-its cohort also holds, see [storage.md §How long a write may wait for its sync](../db-p2p/docs/storage.md#how-long-a-write-may-wait-for-its-sync) —
+`LevelDBRawStorage` reports `durability: 'power-loss'`. A relaxed
+`flush({ withinMs })` — what a node uses for a write its cohort also holds, see
+[storage.md §How long a write may wait for its sync](../db-p2p/docs/storage.md#how-long-a-write-may-wait-for-its-sync) —
 appends the group as one journal record in one unsynced batch and resolves,
 and one synced batch by the earliest deadline, or a strict flush before then,
 applies every record appended since the last apply, in order, sets the
@@ -222,11 +209,20 @@ applies, so what a power cut leaves is a prefix of the groups: a journal record
 LevelDB lost is a missing number, and recovery at the next open applies the
 consecutive run before it and discards everything after it (details in
 [storage.md §6, *The journal backend*](../db-p2p/docs/storage.md#6-a-write-survives-a-crash-once-a-flush-called-after-it-has-resolved)).
-The step that turns it on for phones is upstream: a release of `rn-leveldb`
-whose batch write accepts a sync flag (the blocked ticket
-`react-native-storage-syncs-once-rn-leveldb-can`). The adapter in this package
-then reports `canSync: true`, the storage reports `'power-loss'`, and nothing
-above it changes.
+
+| Crash | Lost |
+|---|---|
+| the app's process | a group not yet flushed, still in memory, whole; nothing a flush has resolved for |
+| a power cut or operating-system crash | as above, plus any group appended to the journal but not yet applied by a synced batch, which a relaxed flush allows for at most its window; what survives is a prefix of the groups |
+
+Syncing needs `@optimystic/rn-leveldb` 3.12, whose batch write takes a sync
+flag; the adapter passes it on every write that asks for one. The synced path
+is tested over `classic-level`, but has not yet been checked on a phone by
+cutting its power. A handle that
+cannot sync — only the test suite presents one — reports `'process-crash'`,
+applies each group at once as one unsynced batch, journals nothing and treats
+every flush as strict, and the node's start-up line says such a store cannot
+keep the window.
 
 A failed batch latches the storage: every later write, flush and
 `whenDurable()` rejects with `StoreFailedError` until the app reopens the store
@@ -244,9 +240,8 @@ piece and its length together, synced where the handle can sync, and `flush()`
 has nothing left to do. LevelDB syncs only the log file a synced write lands
 in, and at a 4 MiB write buffer a run of 256 KiB pieces moves to a new log file
 every few pieces, so one synced write at the flush would not cover the pieces
-before it. `rn-leveldb` cannot sync yet, so on a phone the piece store reports
-`'process-crash'` and a stored piece survives the app crashing, not the phone
-losing power, exactly as the block store. A `delete` is never synced: one a
+before it. So each piece put pays one synced write, about four per MiB of
+blob. A `delete` is never synced: one a
 power cut undoes leaves a piece no blob names, which the blob service's next
 sweep removes. The piece store has not run on a device; its suite runs over
 `classic-level`.
@@ -279,10 +274,10 @@ the `log` option, libp2p's separate switch, and the cost on device.
 
 `yarn test` runs the spec suite under `classic-level` in Node, so CI needs no
 device. `classic-level` honours LevelDB's `sync` option, so the suite
-exercises the journaled, synced path a phone will take once its binding can
-sync, and checks which batches were written and whether each asked to sync;
-nothing here cuts the power. The phone case is covered by presenting the same
-binding as unable to sync.
+exercises the journaled, synced path a phone takes, and checks which batches
+were written and whether each asked to sync; nothing here cuts the power, and
+the adapter over the native binding (`rn-opener.ts`) does not run here. The
+unsynced path is covered by presenting the same binding as unable to sync.
 
 ## Related packages
 

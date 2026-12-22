@@ -8,7 +8,7 @@ import type {
 } from './leveldb-like.js';
 
 /**
- * Minimal subset of `rn-leveldb`'s `LevelDB` we depend on. Re-declared
+ * Minimal subset of `@optimystic/rn-leveldb`'s `LevelDB` we depend on. Re-declared
  * locally so this module's *types* don't pull in the plugin's declarations
  * (the plugin is a peer dependency that may not be installed at typecheck
  * time on non-RN consumers).
@@ -24,7 +24,8 @@ export interface RNLevelDBNative {
 	delete(key: ArrayBuffer | string): void;
 	close(): void;
 	newIterator(): RNLevelDBIteratorNative;
-	write(batch: RNLevelDBWriteBatchNative): void;
+	/** `options.sync` true writes the batch with LevelDB's `WriteOptions.sync`, returning once it is on the disk. */
+	write(batch: RNLevelDBWriteBatchNative, options?: { sync?: boolean }): void;
 }
 
 export interface RNLevelDBWriteBatchNative {
@@ -47,13 +48,13 @@ export interface RNLevelDBIteratorNative {
 	close(): void;
 }
 
-/** Constructor type for `rn-leveldb`'s `LevelDBWriteBatch`. */
+/** Constructor type for `@optimystic/rn-leveldb`'s `LevelDBWriteBatch`. */
 export type RNLevelDBWriteBatchCtor = new () => RNLevelDBWriteBatchNative;
 
 /**
  * Open function shape — typically `(name, createIfMissing, errorIfExists) =>
  * new LevelDB(name, createIfMissing, errorIfExists)`. The caller controls
- * how `rn-leveldb` is imported so this package never directly imports it,
+ * how `@optimystic/rn-leveldb` is imported so this package never directly imports it,
  * which keeps the unit tests runnable under Node.
  */
 export type RNLevelDBOpenFn = (name: string, createIfMissing: boolean, errorIfExists: boolean) => RNLevelDBNative;
@@ -61,9 +62,9 @@ export type RNLevelDBOpenFn = (name: string, createIfMissing: boolean, errorIfEx
 export const DEFAULT_DB_NAME = 'optimystic';
 
 export interface OpenOptimysticRNDbOptions {
-	/** `rn-leveldb`'s `LevelDB` constructor wrapped as an open function. */
+	/** `@optimystic/rn-leveldb`'s `LevelDB` constructor wrapped as an open function. */
 	openFn: RNLevelDBOpenFn;
-	/** `rn-leveldb`'s `LevelDBWriteBatch` constructor. */
+	/** `@optimystic/rn-leveldb`'s `LevelDBWriteBatch` constructor. */
 	WriteBatch: RNLevelDBWriteBatchCtor;
 	/** Database name (LevelDB directory). Default `optimystic`. */
 	name?: string;
@@ -77,7 +78,7 @@ export interface OpenOptimysticRNDbOptions {
  * Opens (creating if needed) the Optimystic LevelDB database used by
  * `LevelDBRawStorage`, `LevelDBKVStore`, and `loadOrCreateRNPeerKey`.
  *
- * The caller passes the `rn-leveldb` constructors in; this keeps the
+ * The caller passes the `@optimystic/rn-leveldb` constructors in; this keeps the
  * native module out of the package's static import graph. Apps embedding
  * both Optimystic and Quereus can pass the same constructors to both —
  * one native module, one Podfile entry.
@@ -92,7 +93,7 @@ export function openOptimysticRNDb(options: OpenOptimysticRNDbOptions): LevelDBL
 }
 
 /**
- * Wraps an already-open `rn-leveldb` `LevelDB` instance to satisfy the
+ * Wraps an already-open `@optimystic/rn-leveldb` `LevelDB` instance to satisfy the
  * `LevelDBLike` interface. Exported for callers that already hold a handle
  * (rare — usually `openOptimysticRNDb` is the right entry point).
  */
@@ -101,10 +102,11 @@ export function wrapRNLevelDB(native: RNLevelDBNative, WriteBatch: RNLevelDBWrit
 }
 
 class RNLevelDBAdapter implements LevelDBLike {
-	// `rn-leveldb` 3.11 writes every batch with LevelDB's default `WriteOptions` (`sync = false`)
-	// and offers no way to ask for a sync; `react-native-storage-syncs-once-rn-leveldb-can` is
-	// the upstream change that flips this to true.
-	readonly canSync = false;
+	// NOTE: true only for `@optimystic/rn-leveldb` 3.12 and later, which the peer range requires. The
+	// unscoped `rn-leveldb` 3.11 takes no sync argument and silently ignores one, so a host that passed
+	// its constructors in would write unsynced while this store reports `'power-loss'`. The binding
+	// offers nothing to detect that by at run time; revisit if a host has to stay on the old binding.
+	readonly canSync = true;
 
 	constructor(
 		private readonly native: RNLevelDBNative,
@@ -153,13 +155,9 @@ class RNLevelDBWriteBatchAdapter implements LevelDBWriteBatchLike {
 		return this;
 	}
 
-	/** Unsynced, as every `rn-leveldb` write is. A sync asked of a handle whose `canSync` is false is a caller bug, refused before anything is written. */
 	async write(options?: LevelDBWriteOptions): Promise<void> {
 		try {
-			if (options?.sync) {
-				throw new Error('rn-leveldb cannot sync a write: callers check canSync before asking (react-native-storage-syncs-once-rn-leveldb-can)');
-			}
-			this.native.write(this.batch);
+			this.native.write(this.batch, { sync: options?.sync === true });
 		} finally {
 			this.batch.close();
 		}

@@ -33,7 +33,7 @@ yarn add @optimystic/db-p2p-storage-ns @optimystic/db-p2p @optimystic/db-core \
 ```
 
 `@nativescript-community/sqlite` is a peer dependency at `^4.1.0` — the host app
-pins the version it needs (same approach as `rn-leveldb` for the RN package).
+pins the version it needs (same approach as `@optimystic/rn-leveldb` for the RN package).
 It brings `sqlite-core`, both bindings (`sqlite-napi` for NativeScript 9.1+,
 `sqlite-bridge` for any version) and `sqlite-default-engine`, so NativeScript 8
 needs nothing extra. This package does not use the plugin's `*Sync` methods,

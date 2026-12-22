@@ -115,7 +115,7 @@ const node = await createLibp2pNode({
 });
 ```
 
-For persistent storage on RN, use `@optimystic/db-p2p-storage-rn` (LevelDB backend via `rn-leveldb`). It shares the same native module as `@quereus/plugin-react-native-leveldb`, so apps embedding both stacks install one binding.
+For persistent storage on RN, use `@optimystic/db-p2p-storage-rn` (LevelDB backend via `@optimystic/rn-leveldb`). It shares the same native module as `@quereus/plugin-react-native-leveldb` 6.4.0 and later, so apps embedding both stacks install one binding.
 
 Hermes requires polyfills for several globals (crypto, structuredClone,
 Promise.withResolvers, EventTarget, etc.) and Metro module aliases for Node.js

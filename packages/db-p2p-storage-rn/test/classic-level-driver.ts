@@ -14,12 +14,12 @@ import type {
 /**
  * Test-only `LevelDBLike` driver backed by `classic-level`, the Node-native
  * LevelDB binding maintained by the Level team. Production code uses
- * `openOptimysticRNDb` (which wraps `rn-leveldb`); this driver lets the same
+ * `openOptimysticRNDb` (which wraps `@optimystic/rn-leveldb`); this driver lets the same
  * storage classes run under Mocha without the React Native native module.
- * Unlike `rn-leveldb` it can sync a batch (`WriteOptions.sync`), which is what
- * lets the suite exercise the synced apply path the phone binding cannot
- * take yet. Its text reads ask `classic-level` for the `utf8` value encoding,
- * which it decodes in native code as `rn-leveldb`'s `getStr` does, so the text
+ * Like `@optimystic/rn-leveldb` it can sync a batch (`WriteOptions.sync`), so
+ * the suite runs the synced apply path a phone takes. Its text reads ask
+ * `classic-level` for the `utf8` value encoding, which it decodes in native
+ * code as `@optimystic/rn-leveldb`'s `getStr` does, so the text
  * path runs over Node's native decoder and never a JavaScript `TextDecoder`.
  *
  * Each `openTestDb()` returns an isolated, file-backed database in a fresh

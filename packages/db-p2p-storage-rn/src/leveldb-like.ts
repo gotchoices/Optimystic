@@ -3,7 +3,7 @@
  *
  * The storage classes (`LevelDBRawStorage`, `LevelDBKVStore`, `LevelDBPieceStore`)
  * and the identity helper (`loadOrCreateRNPeerKey`) only depend on the interfaces declared here
- * — never on `rn-leveldb` directly. That lets the suite run under Node mocha
+ * — never on `@optimystic/rn-leveldb` directly. That lets the suite run under Node mocha
  * against `classic-level`, matching the pattern `db-p2p-storage-ns` uses with
  * `node:sqlite` and `db-p2p-storage-web` uses with `fake-indexeddb`.
  *
@@ -61,7 +61,7 @@ export interface LevelDBWriteOptions {
 	/**
 	 * Write with LevelDB's `WriteOptions.sync`: the batch is on the disk before the write resolves.
 	 * Only valid on a handle whose `canSync` is true; asking a handle that cannot is a caller bug,
-	 * and the adapter throws rather than write unsynced and report otherwise.
+	 * which the test handles that present one throw on rather than write unsynced.
 	 */
 	readonly sync?: boolean;
 }
@@ -77,7 +77,7 @@ export interface LevelDBWriteBatchLike {
 /**
  * Minimal LevelDB driver surface used by this package.
  *
- * Wraps either `rn-leveldb` (in production) or `classic-level` (in tests).
+ * Wraps either `@optimystic/rn-leveldb` (in production) or `classic-level` (in tests).
  * The interface is `Promise`-returning on every method so the rn-leveldb
  * adapter — which forwards to a synchronous native module — can stay
  * uniform with `classic-level`'s native async API.
@@ -85,8 +85,9 @@ export interface LevelDBWriteBatchLike {
 export interface LevelDBLike {
 	/**
 	 * Whether `batch().write({ sync: true })` is honoured. Fixed for the life of the handle; it is
-	 * what `LevelDBRawStorage` reports its `durability` from. `rn-leveldb` cannot sync today
-	 * (`react-native-storage-syncs-once-rn-leveldb-can`); `classic-level` can.
+	 * what `LevelDBRawStorage` reports its `durability` from. Both bindings can: `classic-level`, and
+	 * `@optimystic/rn-leveldb` from 3.12. A handle that cannot is the tests' way to exercise the
+	 * unsynced path.
 	 */
 	readonly canSync: boolean;
 	get(key: Uint8Array): Promise<Uint8Array | undefined>;

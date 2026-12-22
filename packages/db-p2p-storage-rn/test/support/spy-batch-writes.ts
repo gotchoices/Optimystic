@@ -7,7 +7,7 @@ export interface BatchWrite {
 }
 
 export interface SpyBatchWritesOptions {
-	/** What the spied handle reports for `canSync`; the real handle's by default. `false` presents the phone case over a binding that can sync. */
+	/** What the spied handle reports for `canSync`; the real handle's by default. `false` presents a handle that cannot sync over a binding that can. */
 	canSync?: boolean;
 }
 
@@ -16,8 +16,7 @@ export interface SpyBatchWritesOptions {
  * `classic-level` passes the flag to LevelDB and nothing here cuts the power. The tags say which
  * stores a write covered — the journal's alone for an append, the data tags and the journal for an
  * apply. Reads and iterators go straight to the real handle. A write asked to sync on a handle
- * presented as unable throws, as the `rn-leveldb` adapter does, so a caller that forgot to check
- * `canSync` is caught here too.
+ * presented as unable throws, so a caller that forgot to check `canSync` is caught.
  */
 export function spyBatchWrites(db: LevelDBLike, options: SpyBatchWritesOptions = {}): { db: LevelDBLike; writes: BatchWrite[] } {
 	const writes: BatchWrite[] = [];

@@ -61,10 +61,10 @@
   "peerDependencies": {
     "@libp2p/crypto": "^5.1.23",
     "@libp2p/interface": "^3.3.0",
-    "rn-leveldb": "^3.11.0"
+    "@optimystic/rn-leveldb": "^3.12.0"
   },
   "peerDependenciesMeta": {
-    "rn-leveldb": {
+    "@optimystic/rn-leveldb": {
       "optional": false
     }
   }
