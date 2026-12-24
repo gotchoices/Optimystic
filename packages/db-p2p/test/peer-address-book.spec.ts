@@ -27,8 +27,8 @@ function makeHost(self: PeerId, mergeResult: () => Promise<unknown> = async () =
 	const host: PeerAddressBookHost = {
 		peerId: self,
 		peerStore: {
-			// `multiaddrs` is the only channel this host can see an offer arrive on: it answers no
-			// `patch`, so nothing here ever reaches the `addresses` channel the re-stamp writes use.
+			// `multiaddrs` is the channel an offer arrives on; the `addresses` channel is the periodic
+			// refresh's, which nothing in this file runs.
 			merge: async (id: PeerId, data: { multiaddrs?: Multiaddr[] }) => {
 				merged.push({ id, multiaddrs: data.multiaddrs ?? [] });
 				return await mergeResult();
@@ -131,6 +131,19 @@ describe('peer-address-book', () => {
 	 * rule applies to a string from the wire and is pinned on `parseCarriableMultiaddrs` above.
 	 */
 	describe('unionPublishableAddrs', () => {
+		it('publishes one address once when only one half carries the trailing peer id', async () => {
+			const relay = await makePeerId();
+			const peer = await makePeerId();
+			// What the two sources report for a relayed cohort member: the connection keeps the
+			// `/p2p/<peer>` it was dialed with, the peer store strips it.
+			const stored = `/ip4/127.0.0.1/tcp/4002/p2p/${relay.toString()}/p2p-circuit`;
+			const dialed = `${stored}/p2p/${peer.toString()}`;
+
+			const got = unionPublishableAddrs([multiaddr(dialed)], [multiaddr(stored)]);
+
+			expect(got.map(a => a.toString())).to.deep.equal([dialed]);
+		});
+
 		it('leads with the connection half, appends the advertised half, and de-duplicates', () => {
 			const dialed = '/ip4/10.0.0.5/tcp/4001';
 			const advertised = '/ip4/192.168.1.9/tcp/4001';
@@ -671,98 +684,6 @@ describe('peer-address-book', () => {
 
 			expect(merged, 'and must not have claimed the honest set as already merged').to.have.length(2);
 			expect(merged[1]!.multiaddrs.map(m => m.toString())).to.deep.equal([a, b, c]);
-		});
-	});
-
-	/**
-	 * Ticket: a-relearned-address-comes-back (gotchoices/Optimystic#70).
-	 *
-	 * `@libp2p/peer-store` hides an address older than `maxAddressAge` and preserves its original
-	 * stamp through every later write, so re-offering it — this stack's whole remedy for a lost
-	 * address — cannot bring it back. `test/a-relearned-address-comes-back.spec.ts` pins that premise
-	 * and the cure against a real peer store. What is left to pin here is the BOOKKEEPING, which that
-	 * spec cannot show: a repair costs two extra peer-store writes, and an offered address can be
-	 * legitimately absent from a merge's result (libp2p's own 100-address cap, an embedder's
-	 * `addressFilter`), so without a bound the repair would fire on every offer and never succeed.
-	 */
-	describe('mergePeerAddresses — restoring an address libp2p aged out', () => {
-		/**
-		 * A peerStore double that answers `patch` as well as `merge`, and whose `merge` resolves a
-		 * record the way `@libp2p/peer-store` does. `holds` is what that record reports after a write:
-		 * returning nothing is how these tests stand in for libp2p having aged every address out.
-		 */
-		function makeStoreHost(self: PeerId, holds: () => Multiaddr[]) {
-			const merged: Multiaddr[][] = [];
-			const patched: Multiaddr[][] = [];
-			const host: PeerAddressBookHost = {
-				peerId: self,
-				peerStore: {
-					// Both channels, as a real peer store takes them: an offer arrives as `multiaddrs`,
-					// and the re-stamping half of the repair as whole `addresses` entries.
-					merge: async (_id: PeerId, data: { multiaddrs?: Multiaddr[], addresses?: Array<{ multiaddr: Multiaddr }> }) => {
-						merged.push(data.multiaddrs ?? (data.addresses ?? []).map(a => a.multiaddr));
-						return { addresses: holds().map(multiaddr => ({ multiaddr, isCertified: false })) };
-					},
-					patch: async (_id: PeerId, data: { addresses: Array<{ multiaddr: Multiaddr }> }) => {
-						patched.push(data.addresses.map(a => a.multiaddr));
-						return undefined;
-					}
-				}
-			};
-			return { host, merged, patched };
-		}
-
-		it('repairs an offer the record does not report back, at most once per peer per TTL', async () => {
-			const self = await makePeerId();
-			const other = await makePeerId();
-			// A store that never reports the offered address: the aged-out state, and also what an
-			// embedder `addressFilter` looks like from here — which is exactly why the window exists.
-			const { host, merged, patched } = makeStoreHost(self, () => []);
-			const { log } = makeLog();
-			let clock = 1_000;
-			const now = () => clock;
-
-			mergePeerAddresses(host, other.toString(), addrs(2), log, { now });
-			await flush();
-			expect(patched, 'an address the record does not hold is taken out of storage and rewritten')
-				.to.have.length(1);
-			expect(merged, 'which costs the offer itself plus the rewrite').to.have.length(2);
-
-			// A DIFFERENT set, so the memo misses and the offer is dispatched. The window must survive
-			// the memo entry being replaced, or varying the offered set per message buys a fresh one.
-			mergePeerAddresses(host, other.toString(), addrs(3), log, { now });
-			await flush();
-			expect(patched, 'a second repair inside the TTL would be two more writes per offer')
-				.to.have.length(1);
-
-			clock += MERGED_ADDRS_TTL_MS;
-			mergePeerAddresses(host, other.toString(), addrs(3), log, { now });
-			await flush();
-
-			// The window is a bound, not a one-shot: an address that lapses again is repaired again.
-			expect(patched).to.have.length(2);
-		});
-
-		it('never repairs on a store whose write resolves nothing to read', async () => {
-			const self = await makePeerId();
-			const other = await makePeerId();
-			const patched: unknown[] = [];
-			const host: PeerAddressBookHost = {
-				peerId: self,
-				peerStore: {
-					merge: async () => undefined,
-					patch: async (_id: PeerId, data: unknown) => { patched.push(data); }
-				}
-			};
-			const { log } = makeLog();
-
-			mergePeerAddresses(host, other.toString(), addrs(2), log);
-			await flush();
-
-			// A resolution with no address list is NO INFORMATION, not an empty address list. Read the
-			// other way, every host that resolves nothing would pay two extra writes on every offer.
-			expect(patched, 'a store that reports nothing has not said the offer went missing')
-				.to.have.length(0);
 		});
 	});
 

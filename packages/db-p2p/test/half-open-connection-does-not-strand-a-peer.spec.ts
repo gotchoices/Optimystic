@@ -2,9 +2,9 @@
  * One half-open connection must not make a peer unreachable while a live connection to it exists
  * (GitHub #32).
  *
- * `b` dials `a` over WebSockets, then aborts the socket on its own side. `@libp2p/websockets`
- * <= 10.1.21 sends the reset with `websocket.close(1006)`, which Node's WebSocket rejects, so `a`
- * is never told: it keeps the connection and lists it as `open`. `b` dials again, so `a` holds two
+ * `b` dials `a` over WebSockets, then aborts the socket on its own side without the reset reaching
+ * `a`, as when a phone loses its network, or on `@libp2p/websockets` <= 10.1.21, whose reset was
+ * never sent (the reporter's case). So `a` keeps the connection and lists it as `open`. `b` dials again, so `a` holds two
  * `open` connections to `b`, one of them dead. A stream opened on the live one answers at once (the
  * control); `Libp2pKeyPeerNetwork.connect` must reach `b` too, and so must a retry.
  *
@@ -62,9 +62,12 @@ async function spawnNode(listen: boolean): Promise<Libp2p> {
 	return node;
 }
 
-/** The abort `a` never hears about: in the field this was a read-buffer overflow. */
+/** The abort `a` never hears about: the reset that would tell it is suppressed. */
 function abortOnOwnSide(connection: Connection): void {
-	(connection as unknown as { maConn: { abort(err: Error): void } }).maConn.abort(new Error('Read buffer overflow (simulated)'));
+	const { maConn } = connection as unknown as { maConn: { sendReset(): void, abort(err: Error): void } };
+	expect(maConn.sendReset, 'the libp2p seam this simulation replaces').to.be.a('function');
+	maConn.sendReset = () => { };
+	maConn.abort(new Error('Read buffer overflow (simulated)'));
 }
 
 type Outcome = 'echoed' | 'no reply' | 'hung' | string;

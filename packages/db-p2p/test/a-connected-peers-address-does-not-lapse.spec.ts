@@ -2,15 +2,13 @@
  * The addresses a node holds for a peer it is connected to must not age out from under it, and
  * `refreshStoredAddresses` in `src/peer-address-book.ts` is what keeps them.
  *
- * The other half of the libp2p behaviour `test/a-relearned-address-comes-back.spec.ts` pins:
- * `@libp2p/peer-store` hides an address once it is older than `maxAddressAge` and preserves its
- * ORIGINAL stamp through every later write of the same address, so re-writing it cannot bring it
- * back. That spec covers the addresses some other node keeps telling us about, where the offer that
- * fails to land is itself the detection and a repair can follow it. This one covers the addresses
- * nobody will ever tell us again — a relay's own reservation client, learned once from that client's
- * `identify` — where the only remedy *while the connection lives* is to re-stamp the address BEFORE
- * it lapses. A reconnect does restore such an address, for the reason the sibling spec also pins,
- * but a phone parked on a relay holds one connection for hours.
+ * `@libp2p/peer-store` hides an address once it is older than `maxAddressAge`, and a write of the same
+ * address made before then keeps its ORIGINAL stamp rather than extending its life. An address some
+ * other node keeps telling us about comes back on the next offer after it lapses
+ * (`test/a-relearned-address-comes-back.spec.ts`). This spec covers the addresses nobody will tell us
+ * again while the connection lives — a relay's own reservation client, learned once from that
+ * client's `identify` — where the remedy is to re-stamp the address BEFORE it lapses. A reconnect
+ * restores such an address, but a phone parked on a relay holds one connection for hours.
  *
  * So what is asserted here is prevention: an address that would be unreadable by now is still
  * readable because the refresh ran between its first stamp and that stamp's expiry, and the rest of
@@ -22,7 +20,7 @@
  * be: `refreshStoredAddresses` takes one peer id, and `refreshConnectedPeerAddresses` is the loop
  * over `getConnections()` that picks them (wired to a timer in `libp2p-node-base.ts`; timer wiring
  * is not tested here). An open connection would change nothing either way, which is the point —
- * 12.0.35's `markConnected` keeps a *record* from being deleted, while the `observed` filter in
+ * the peer store's `markConnected` keeps a *record* from being deleted, while the `observed` filter in
  * `pbToPeer` is per address and has no connection arm.
  *
  * The node is a bare libp2p with no listen addresses and no services — nothing here dials anything.
@@ -107,7 +105,7 @@ describe('a connected peer\'s address does not lapse', () => {
 			.to.equal(true);
 
 		// Past the stamp the address was FIRST written at. Without the refresh the record reads
-		// addressless from here on, and no later write of this address can bring it back.
+		// addressless from here on, until something writes this address again.
 		await sleepUntil(stored, READ_AT_MS);
 
 		const refreshed = await node.peerStore.get(peer);

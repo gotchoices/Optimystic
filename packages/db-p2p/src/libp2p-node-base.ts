@@ -1949,11 +1949,11 @@ export async function createLibp2pNodeBase(
 
 		// Keep the stored addresses of every connected peer from ageing out from under us. libp2p
 		// hides an address an hour after it was FIRST written and preserves that original stamp
-		// through every later write of the same address, so an address nothing re-offers — a
-		// reservation client's circuit address, which this node learned once from that client's own
+		// through every later write of the same address made before it lapses, so an address nothing
+		// re-offers — a reservation client's circuit address, which this node learned once from that client's own
 		// identify and which no cluster record carries back to us — lapses while the connection is
-		// still open and cannot be restored afterwards (`restampStoredAddresses` in
-		// `peer-address-book.ts` has the whole mechanism, and the scope decision).
+		// still open, and nothing writes it again until that client's next identify
+		// (`refreshStoredAddresses` in `peer-address-book.ts` has the whole mechanism).
 		//
 		// Off the startup critical path deliberately: a failed refresh costs a lapse an hour later,
 		// never a failed start, so the first tick is one interval away and nothing here is awaited.

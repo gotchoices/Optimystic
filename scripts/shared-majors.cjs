@@ -25,7 +25,7 @@
  * dependency, so it simply got a private second copy.
  *
  * MINOR DRIFT IS ALLOWED, though none is left: every workspace declares `@libp2p/interface@^3.3.0`,
- * which is satisfiable by the higher minor `libp2p@3.5` itself requires (`^3.4.0`), so the lockfile
+ * which is satisfiable by the higher minor `libp2p@3.6` itself requires (`^3.5.0`), so the lockfile
  * holds one copy. Declaring the floor rather than that minor is deliberate: a libp2p bump lifts the
  * resolved copy on its own, and there is nothing here to keep in step. The guards still enforce
  * only "stays within the major", because a minor split is a build failure rather than a silent one.

@@ -208,9 +208,12 @@ describe('cluster service node resolvers', function () {
 		expect(fromDialer[0],
 			'the address we dialed ourselves is one libp2p has just succeeded with, so it leads')
 			.to.equal(outboundAddr);
+		// The dialed address keeps the `/p2p/<peer>` the peer store strips, so one address reaches the
+		// union in two spellings; it must be carried, and carried once.
+		const withoutTarget = fromDialer.map(addr => addr.replace(`/p2p/${listener.peerId.toString()}`, ''));
 		for (const addr of listenerAdvertised) {
-			expect(fromDialer, `the listener advertised ${addr}; the redirect must carry it too`).to.include(addr);
+			expect(withoutTarget, `the listener advertised ${addr}; the redirect must carry it too`).to.include(addr);
 		}
-		expect(fromDialer.length, 'the union must be de-duplicated').to.equal(new Set(fromDialer).size);
+		expect(withoutTarget.length, 'the union must be de-duplicated').to.equal(new Set(withoutTarget).size);
 	});
 });
