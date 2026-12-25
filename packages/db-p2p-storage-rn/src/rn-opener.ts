@@ -155,6 +155,9 @@ class RNLevelDBWriteBatchAdapter implements LevelDBWriteBatchLike {
 		return this;
 	}
 
+	// NOTE: the native write is synchronous, so a synced one holds the JavaScript thread for the whole
+	// disk sync, once per 256 KiB piece of a blob put. Not timed on a device; if storing blobs or
+	// committing makes an app stutter, the binding needs a write that syncs off the JavaScript thread.
 	async write(options?: LevelDBWriteOptions): Promise<void> {
 		try {
 			this.native.write(this.batch, { sync: options?.sync === true });

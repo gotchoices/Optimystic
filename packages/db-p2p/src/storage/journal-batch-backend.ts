@@ -149,9 +149,9 @@ const noop = (): void => undefined;
  * one whose own or a held deadline has passed, is applied at once together with everything held; a
  * relaxed one is appended and held with its deadline, and the timer armed for the earliest deadline
  * applies everything held. Over a store whose `durability` is below `'power-loss'` — an engine that
- * cannot sync, such as today's React Native LevelDB binding — nothing is journaled and every group
- * is applied at once as one atomic write: the atomicity half of the contract now, and the ordering
- * half the moment the engine can sync, with no change above it.
+ * cannot sync, such as a browser that ignores strict transactions — nothing is journaled and every
+ * group is applied at once as one atomic write: the atomicity half of the contract, without the
+ * ordering half.
  *
  * Open, commits, applies and close run one at a time on a queue of this backend's own; reads wait
  * for the open and then go to the store. Any store write rejecting latches the backend failed: the

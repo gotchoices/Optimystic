@@ -241,7 +241,8 @@ has nothing left to do. LevelDB syncs only the log file a synced write lands
 in, and at a 4 MiB write buffer a run of 256 KiB pieces moves to a new log file
 every few pieces, so one synced write at the flush would not cover the pieces
 before it. So each piece put pays one synced write, about four per MiB of
-blob. A `delete` is never synced: one a
+blob, and the binding's writes are synchronous, so each holds the JavaScript
+thread until the disk has synced. A `delete` is never synced: one a
 power cut undoes leaves a piece no blob names, which the blob service's next
 sweep removes. The piece store has not run on a device; its suite runs over
 `classic-level`.
