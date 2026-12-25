@@ -56,6 +56,22 @@ async function withFailingReaddir(code: string, fn: () => Promise<void>): Promis
 	}
 }
 
+/** How many `fs.promises.readFile` calls `fn` makes. Restored in a `finally`, as {@link withFailingReaddir} is. */
+async function countReadFiles(fn: () => Promise<void>): Promise<number> {
+	const original = fs.readFile;
+	let calls = 0;
+	(fs as { readFile: unknown }).readFile = (...args: Parameters<typeof fs.readFile>) => {
+		calls++;
+		return original.apply(fs, args);
+	};
+	try {
+		await fn();
+	} finally {
+		(fs as { readFile: typeof fs.readFile }).readFile = original;
+	}
+	return calls;
+}
+
 async function drainPendings(storage: FileRawStorage, blockId: BlockId): Promise<ActionId[]> {
 	const out: ActionId[] = [];
 	for await (const id of storage.listPendingTransactions(blockId)) {
@@ -220,6 +236,53 @@ describe('FileRawStorage.listPendingTransactions readdir error discrimination', 
 
 		const out = await drainPendings(storage, blockId);
 		assert.deepStrictEqual(out.sort(), ['tx:abc123', 'tx:def456']);
+	});
+});
+
+describe('FileRawStorage finds revisions without testing every number', () => {
+	let base: string;
+	const stores = trackedStores();
+
+	beforeEach(async () => {
+		base = await fs.mkdtemp(path.join(os.tmpdir(), 'optimystic-fs-revs-'));
+	});
+
+	afterEach(async () => {
+		await stores.closeAll();
+		await fs.rm(base, { recursive: true, force: true });
+	});
+
+	// The metadata, the one revision record and its materialized copy: nothing here grows with `rev`
+	// or `readAt`. Reading at a pin above the block's own latest is the ordinary case, because a pin
+	// is the collection's revision; 3900 above 10 is also wide enough to be listed, not probed.
+	for (const { rev, readAt } of [{ rev: 3900, readAt: 3900 }, { rev: 10, readAt: 3900 }]) {
+		it(`a cold read at ${readAt} of a block whose one revision is ${rev} opens a handful of files`, async () => {
+			const blockId = 'block-high-rev' as BlockId;
+			const block = { header: { id: blockId, type: 'test', collectionId: 'c1' as BlockId } } as IBlock;
+			const writer = stores.open(base);
+			await withBlockWriteLatch(blockId, l => new BlockStorage(blockId, writer)
+				.saveReplica(block, { rev, actionId: 'tx:only' as ActionId }, undefined, l));
+			await writer.flush();
+			await writer.close();
+
+			const storage = stores.open(base);
+			await storage.getMetadata('another-block' as BlockId); // opens the log, whose replay reads files of its own
+			const reads = await countReadFiles(async () => {
+				const got = await new BlockStorage(blockId, storage).getBlock(readAt);
+				assert.deepStrictEqual(got, { block, actionRev: { rev, actionId: 'tx:only' } });
+			});
+			assert.ok(reads <= 5, `expected a handful of file reads, made ${reads}`);
+		});
+	}
+
+	it('rejects (does not silently yield "no revisions") when readdir fails with a non-ENOENT error', async () => {
+		const storage = stores.open(base);
+		await withFailingReaddir('EACCES', async () => {
+			await assert.rejects(
+				async () => { for await (const _ of storage.listRevisions('block-eacces' as BlockId, 1, 1000)) { /* drain */ } },
+				(err: NodeJS.ErrnoException) => err.code === 'EACCES'
+			);
+		});
 	});
 });
 

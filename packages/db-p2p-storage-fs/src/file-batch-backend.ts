@@ -59,6 +59,16 @@ const ACTION_SCOPED_DIRS: Record<ActionScopedStore, string> = {
 	materialized: 'blocks',
 };
 
+/**
+ * The widest range of revision numbers `rangeRevisions` tests one by one; a wider one lists the
+ * directory. Measured on NTFS under Node: opening a missing file takes about 0.24 ms, and listing a
+ * directory 0.28 ms at one entry and 3.45 ms at 4000, so 16 opens cost about what listing 4000 does.
+ */
+const MAX_PROBED_REVISIONS = 16;
+
+/** A revision record's filename: the number as `revisionPath` spells it, so `01.json` is not one. */
+const REVISION_FILENAME = /^(0|[1-9]\d*)\.json$/;
+
 const METADATA_FILE = 'meta.json';
 const REVISIONS_DIR = 'revs';
 const PROOFS_DIR = 'proofs';
@@ -195,16 +205,37 @@ export class FileBatchBackend implements BatchBackend {
 
 	async rangeRevisions(blockId: BlockId, lo: number, hi: number): Promise<[number, Uint8Array][]> {
 		await this.open();
-		// The fs backend has no cursor: walk the bounded [lo, hi] range rev-by-rev, reading each
-		// present rev. The range is caller-bounded, so this avoids listing an unbounded revs/ directory.
+		// A range says nothing about how many revisions exist in it: a read at the collection's revision
+		// of a block changed once spans thousands of numbers. So only a narrow range is tested number by
+		// number, which keeps finding the latest revision at one open however many files the directory holds.
+		const candidates = hi - lo < MAX_PROBED_REVISIONS
+			? Array.from({ length: hi - lo + 1 }, (_, i) => lo + i)
+			: await this.listRevisionNumbers(blockId, lo, hi);
 		const results: [number, Uint8Array][] = [];
-		for (let rev = lo; rev <= hi; rev++) {
+		for (const rev of candidates) {
 			const value = await this.readBytesIfExists(this.revisionPath(blockId, rev), false);
 			if (value !== undefined) {
 				results.push([rev, value]);
 			}
 		}
 		return results;
+	}
+
+	/** The revision numbers in `[lo, hi]` that have a file, ascending by number rather than by name. */
+	private async listRevisionNumbers(blockId: BlockId, lo: number, hi: number): Promise<number[]> {
+		// Only a genuinely-absent directory (ENOENT) maps to "no revisions", as in listPendingActionIds:
+		// any other error swallowed here would read as a block whose history is missing.
+		const files = await fs.readdir(path.join(this.blockPath(blockId), REVISIONS_DIR)).catch((err) => {
+			if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return [] as string[];
+			log('rangeRevisions readdir failed for %s - %o', blockId, err);
+			throw err;
+		});
+		return files
+			.map(file => REVISION_FILENAME.exec(file)?.[1])
+			.filter(digits => digits !== undefined)
+			.map(Number)
+			.filter(rev => rev >= lo && rev <= hi)
+			.sort((a, b) => a - b);
 	}
 
 	async listPendingActionIds(blockId: BlockId): Promise<ActionId[]> {

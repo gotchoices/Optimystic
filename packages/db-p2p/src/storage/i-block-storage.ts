@@ -173,7 +173,11 @@ export interface IBlockStorage {
      */
     pendingClaimOf(actionId: ActionId): Promise<PendingClaim | undefined>;
 
-    /** Lists revisions in ascending or descending order between startRev and endRev (inclusive) */
+    /**
+     * Lists revisions in ascending or descending order between startRev and endRev (inclusive).
+     * A descending listing is read from storage in pages, so a caller that stops early pays only for
+     * the pages it reached; an ascending one loads the whole range before its first row.
+     */
     listRevisions(startRev: number, endRev: number): AsyncIterable<ActionRev>;
 
     /** Saves a materialized block */

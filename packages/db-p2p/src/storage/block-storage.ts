@@ -19,6 +19,17 @@ const log = createLogger('block-storage');
 const CHECKPOINT_INTERVAL = 32;
 
 /**
+ * How many revision numbers a downward walk asks storage for at first ({@link BlockStorage.descendRevisions}).
+ * Equal to {@link CHECKPOINT_INTERVAL} because a dense history keeps a stored copy at least that
+ * often, so one page normally reaches one. Its own constant because the cadence is a constructor
+ * argument, and a page of 0 revisions would never advance.
+ */
+const REVISION_PAGE = 32;
+
+/** Each later page of a downward walk spans this many times more, so a sparse history of thousands of revisions takes a handful of pages. */
+const REVISION_PAGE_GROWTH = 4;
+
+/**
  * One revision entry of a fetched archive, after {@link BlockStorage.vetRestoredArchive} has
  * established that its key really is a revision number and that it carries an action. The `rev` here
  * is the KEY the entry was filed under — the number `saveRestored` writes it as — not
@@ -307,7 +318,44 @@ export class BlockStorage implements IBlockStorage {
 	}
 
 	async *listRevisions(startRev: number, endRev: number): AsyncIterable<ActionRev> {
-		yield* this.storage.listRevisions(this.blockId, startRev, endRev);
+		if (startRev > endRev) {
+			yield* this.descendRevisions(startRev, endRev, startRev - REVISION_PAGE + 1);
+		} else {
+			yield* this.storage.listRevisions(this.blockId, startRev, endRev);
+		}
+	}
+
+	/**
+	 * Revisions in `[to, from]`, newest first, asking storage for one page at a time and for the next
+	 * only when the consumer wants more. Every backend loads the whole range it is asked for before
+	 * yielding a row, so a consumer that stops early saves nothing unless the range is small. The
+	 * first page reaches down to `firstFloor`.
+	 *
+	 * The pages are not one snapshot, and need not be: a commit only adds revisions above the ones
+	 * already passed.
+	 */
+	private async *descendRevisions(from: number, to: number, firstFloor: number): AsyncIterable<ActionRev> {
+		let hi = from;
+		let lo = Math.max(to, firstFloor);
+		let span = REVISION_PAGE;
+		while (hi >= to) {
+			yield* this.storage.listRevisions(this.blockId, hi, lo);
+			hi = lo - 1;
+			lo = Math.max(to, hi - span + 1);
+			span *= REVISION_PAGE_GROWTH;
+		}
+	}
+
+	/**
+	 * How far down the first page of a read at `targetRev` reaches. A pin is the collection's
+	 * revision, usually above the block's own latest, so the page runs from the pin down to that
+	 * latest and finds it in one query. Its top stays at the pin rather than at `latest`: a crash that
+	 * lost a `setLatest` leaves a revision record above `latest`, which a pinned read sees.
+	 */
+	private static firstPageFloor(meta: BlockMetadata, targetRev: number): number {
+		return meta.latest !== undefined && meta.latest.rev <= targetRev
+			? meta.latest.rev
+			: targetRev - REVISION_PAGE + 1;
 	}
 
 	async saveMaterializedBlock(actionId: ActionId, block: IBlock | undefined, latch: BlockWriteLatch): Promise<void> {
@@ -614,7 +662,7 @@ export class BlockStorage implements IBlockStorage {
 		const actions: ActionRev[] = [];
 
 		// Find the materialized block
-		for await (const actionRev of this.storage.listRevisions(this.blockId, targetRev, 1)) {
+		for await (const actionRev of this.descendRevisions(targetRev, 1, BlockStorage.firstPageFloor(meta, targetRev))) {
 			const materializedBlock = await this.storage.getMaterializedBlock(this.blockId, actionRev.actionId);
 			if (materializedBlock) {
 				block = materializedBlock;

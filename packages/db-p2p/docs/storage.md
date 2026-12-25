@@ -835,7 +835,18 @@ The `BlockStorage` class manages individual block operations, providing versioni
 **Core Operations:**
 - `getBlock(rev?)`: Materializes the block at a revision from LOCAL data only — it
   never consults `restoreCallback`. A revision outside `meta.ranges` raises
-  `RevisionNotCoveredError` and the caller decides whether to heal.
+  `RevisionNotCoveredError` and the caller decides whether to heal. It walks the block's
+  revisions downward from the target to the newest one with a stored copy, then replays the
+  transforms above it. A backend loads the whole range it is asked for before the first row comes
+  back, so the walk asks for one page at a time (`descendRevisions` in
+  `packages/db-p2p/src/storage/block-storage.ts`) and for the next only when it needs it. The first
+  page of a read at or above `latest` runs from the target down to `latest`, so the common read
+  finds its revision in one query however long the block's history is and however far the target,
+  usually the collection's revision, stands above it. Every other first page is 32 revisions, as is
+  the second page of any walk, and each later page spans four times the one before.
+- `listRevisions(start, end)`: Lists revisions between two inclusive bounds, in the direction the
+  bounds give. A descending listing is read in the same pages, so a caller that stops early pays
+  only for the pages it reached; an ascending one is a single query.
 - `restoreRevision(rev, latch)`: The one place a coverage gap is filled from a peer.
   Called by `StorageRepo.get`'s healing helper after `getBlock` reported the gap,
   under the block's write latch, which then re-reads. The commit path deliberately
@@ -1026,6 +1037,14 @@ the driver does is under Invariant 6, *Writes that wait in memory*.
 │   └── ...
 └── ...
 ```
+
+A range of revisions is found in one of two ways (`rangeRevisions` in
+`packages/db-p2p-storage-fs/src/file-batch-backend.ts`). A range of at most 16 numbers is tested
+number by number, which finds a block's latest revision with one open however many files `revs/`
+holds. A wider one lists `revs/` and opens only the files that exist in the range, because the
+width of a range says nothing about how many revisions are in it. Either way the cost does not grow
+with the revision number. An absent `revs/` means the block has no revisions; any other failure to
+list it is raised, never read as an empty history.
 
 ### 6. Write-through raw-storage cache (`CachedStoreDriver` + `CachedRawStorage`)
 

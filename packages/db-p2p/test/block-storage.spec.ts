@@ -1414,6 +1414,74 @@ describe('BlockStorage checkpoint materialization sweep', () => {
 });
 
 /**
+ * A read walks a block's revisions downward from its target to the newest one with a stored copy.
+ * Every backend loads the whole range it is asked for before yielding the first row, so stopping
+ * early only saves anything when the ranges asked for are small.
+ */
+describe('BlockStorage walks revisions downward in pages', () => {
+	/** Counts every revision row the storage loads, whether or not the caller takes it. */
+	class RowCountingStorage extends MemoryRawStorage {
+		rows = 0;
+		override async *listRevisions(blockId: BlockId, startRev: number, endRev: number): AsyncIterable<ActionRev> {
+			const loaded: ActionRev[] = [];
+			for await (const row of super.listRevisions(blockId, startRev, endRev)) loaded.push(row);
+			this.rows += loaded.length;
+			yield* loaded;
+		}
+	}
+
+	const actionAt = (rev: number) => `a${rev}` as ActionId;
+
+	/**
+	 * A block whose first revision inserts an empty list and whose every later one prepends its own
+	 * number, with a stored copy only at the revisions named in `copies`.
+	 */
+	const storeHistory = async (raw: MemoryRawStorage, blockId: BlockId, revs: number[], copies: number[]) => {
+		const items: number[] = [];
+		for (const [index, rev] of revs.entries()) {
+			if (index > 0) items.unshift(rev);
+			await raw.saveRevision(blockId, rev, actionAt(rev));
+			await raw.saveTransaction(blockId, actionAt(rev), index === 0
+				? { insert: makeBlock(blockId, { items: [] }) }
+				: { updates: [['items', 0, 0, [rev]]] });
+			if (copies.includes(rev)) await raw.saveMaterializedBlock(blockId, actionAt(rev), makeBlock(blockId, { items: [...items] }));
+		}
+		const latest = revs.at(-1)!;
+		await raw.saveMetadata(blockId, { latest: { rev: latest, actionId: actionAt(latest) }, ranges: [[revs[0]!]] });
+	};
+
+	const span = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+	it('a read of the latest revision loads one row of a long dense history, however far above it the pin is', async () => {
+		const raw = new RowCountingStorage();
+		const blockId = 'walk-dense' as BlockId;
+		await storeHistory(raw, blockId, span(1, 1000), [1, 1000]);
+
+		for (const readAt of [1000, 5000]) {
+			raw.rows = 0;
+			const got = await new BlockStorage(blockId, raw).getBlock(readAt);
+			expect(got!.actionRev, `read at ${readAt}`).to.deep.equal({ rev: 1000, actionId: actionAt(1000) });
+			expect(raw.rows, `rows loaded by the read at ${readAt}`).to.equal(1);
+		}
+	});
+
+	it('a read whose nearest stored copy is pages down, across a gap, replays every revision in order', async () => {
+		const raw = new RowCountingStorage();
+		const blockId = 'walk-gap' as BlockId;
+		// Nothing between 5 and 400, and no copy above 3: both reads cross several pages, one of them empty.
+		const revs = [...span(1, 5), ...span(400, 600)];
+		await storeHistory(raw, blockId, revs, [3]);
+
+		for (const readAt of [590, 600]) { // 590 is a pin below latest, which starts on a different first page
+			const got = await new BlockStorage(blockId, raw).getBlock(readAt);
+			expect(got!.actionRev, `read at ${readAt}`).to.deep.equal({ rev: readAt, actionId: actionAt(readAt) });
+			expect((got!.block as unknown as { items: number[] }).items, `content at ${readAt}`)
+				.to.deep.equal(revs.filter(rev => rev > 1 && rev <= readAt).reverse());
+		}
+	});
+});
+
+/**
  * Ticket: certified-claims-reconcile-and-persist. The persistence contract for commit proofs on
  * the replica path: `StorageRepo.saveReplicatedBlock` retains a proof its caller VERIFIED against
  * the exact bytes (the reconcile path is that caller), a proof-less save retains none, a re-heal

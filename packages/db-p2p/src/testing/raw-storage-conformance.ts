@@ -149,31 +149,41 @@ export function runRawStorageConformance(
 			expect(await storage.getRevision(blockId, 7)).to.equal('tx:a7');
 		});
 
-		it('listRevisions is ascending, inclusive on both bounds, and skips sparse gaps', async () => {
-			const blockId = 'list-asc' as BlockId;
-			await storage.saveRevision(blockId, 1, 'a1' as ActionId);
-			await storage.saveRevision(blockId, 2, 'a2' as ActionId);
-			await storage.saveRevision(blockId, 4, 'a4' as ActionId); // rev 3 absent
+		// 9, 10 and 100 because a backend that keeps revisions under their decimal spelling sorts them
+		// by name as 10, 100, 9. Flushed, so a backend that holds writes in memory answers from its store.
+		const saveSparseRevisions = async (blockId: BlockId) => {
+			for (const rev of [1, 2, 4, 9, 10, 100]) {
+				await storage.saveRevision(blockId, rev, `a${rev}` as ActionId);
+			}
+			await storage.flush();
+		};
 
-			const revs = await collect(storage.listRevisions(blockId, 1, 4));
+		it('listRevisions is ascending by number, inclusive on both bounds, and skips sparse gaps', async () => {
+			const blockId = 'list-asc' as BlockId;
+			await saveSparseRevisions(blockId);
+
+			const revs = await collect(storage.listRevisions(blockId, 1, 100));
 			expect(revs).to.deep.equal([
 				{ rev: 1, actionId: 'a1' },
 				{ rev: 2, actionId: 'a2' },
-				{ rev: 4, actionId: 'a4' }
+				{ rev: 4, actionId: 'a4' },
+				{ rev: 9, actionId: 'a9' },
+				{ rev: 10, actionId: 'a10' },
+				{ rev: 100, actionId: 'a100' }
 			]);
 		});
 
 		it('listRevisions descends when startRev > endRev (bounds still inclusive)', async () => {
 			const blockId = 'list-desc' as BlockId;
-			await storage.saveRevision(blockId, 1, 'a1' as ActionId);
-			await storage.saveRevision(blockId, 2, 'a2' as ActionId);
-			await storage.saveRevision(blockId, 4, 'a4' as ActionId);
+			await saveSparseRevisions(blockId);
 
-			const revs = await collect(storage.listRevisions(blockId, 4, 1));
+			const revs = await collect(storage.listRevisions(blockId, 100, 2));
 			expect(revs).to.deep.equal([
+				{ rev: 100, actionId: 'a100' },
+				{ rev: 10, actionId: 'a10' },
+				{ rev: 9, actionId: 'a9' },
 				{ rev: 4, actionId: 'a4' },
-				{ rev: 2, actionId: 'a2' },
-				{ rev: 1, actionId: 'a1' }
+				{ rev: 2, actionId: 'a2' }
 			]);
 		});
 
