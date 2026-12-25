@@ -32,3 +32,7 @@ An insert into an indexed table that overlaps no other write takes one attempt, 
 Only legacy commit mode, the default, was measured. Session mode commits through a `TransactionCoordinator` as well, so check whether it does the same. The offline queue's commits already open with a refresh.
 
 If this is fixed, remove the index read from the bench's setup (`declareTables`), which exists only to keep this cost out of its figures.
+
+## For the plan (added on promotion, 2026-12-24)
+
+Settle the cost named under `tradeoffs` by measurement: requests per insert with and without the change, for a machine that stores the table and one that does not, with one writer and with two taking turns. An insert that no other machine preceded should not become slower on a machine that stores the table. The request budgets in `packages/quereus-plugin-optimystic/test/two-node-write-request-count.spec.ts` and `packages/db-core/test/refresh-read-cost.spec.ts` are the existing checks to hold to.
