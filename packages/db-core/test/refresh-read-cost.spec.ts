@@ -14,15 +14,22 @@ import { TestTransactor } from '../src/testing/test-transactor.js'
 import { LogDataBlockType } from '../src/log/struct.js'
 import { Collection } from '../src/collection/collection.js'
 import { HlcClock } from '../src/hlc/clock.js'
-import type { BlockGets, CommittedTailAnswer, GetBlockResults, IBlock } from '../src/index.js'
+import { TransactionCoordinator, createTransactionId, createTransactionStamp } from '../src/index.js'
+import type { BlockGets, CommittedTailAnswer, GetBlockResults, IBlock, PendRequest, PendResult, Transaction } from '../src/index.js'
 
 interface Row { key: number; value: string }
 
 const keyOf = (row: Row) => row.key
 
-/** Records every `get` it serves: one entry per request, listing the block ids it asked for. */
+/** Records every `get` it serves: one entry per request, listing the block ids it asked for. Counts pends too. */
 class CountingTransactor extends TestTransactor {
 	requests: string[][] = []
+	pends = 0
+
+	override async pend(request: PendRequest): Promise<PendResult> {
+		this.pends++
+		return super.pend(request)
+	}
 
 	override async get(gets: BlockGets): Promise<GetBlockResults> {
 		this.requests.push([...gets.blockIds])
@@ -271,6 +278,62 @@ describe('refresh read cost', () => {
 		})
 		expect(requests, `requests: ${JSON.stringify(net.requests)}`).to.be.at.most(2)
 		expectNoBlockFetchedTwice(fetchesPerBlock)
+	})
+})
+
+describe("a coordinator commit's opening refresh", () => {
+	/** One machine: its own handle on each of `ids`, behind one coordinator. */
+	async function openMachine(net: CountingTransactor, ids: string[]) {
+		const trees = new Map<string, Tree<number, Row>>()
+		for (const id of ids) {
+			trees.set(id, await Tree.createOrOpen<number, Row>(net, id, keyOf))
+		}
+		const coordinator = new TransactionCoordinator(net, new Map([...trees].map(([id, tree]) => [id, tree.getCollection()])))
+		/** Stage row `key` in each of `into`, and answer the transaction that commits them. */
+		const stage = async (key: number, into = ids): Promise<Transaction> => {
+			for (const id of into) {
+				await trees.get(id)!.stage([[key, row(key)]])
+			}
+			const stamp = await createTransactionStamp('peer', Date.now(), '', 'test')
+			const hlc = coordinator.clock.now()
+			return { stamp, statements: [], reads: [], hlc, lane: 'serializable', id: await createTransactionId(stamp.id, [], [], hlc, 'serializable') }
+		}
+		return { trees, coordinator, stage }
+	}
+
+	it('machines taking turns on a table and its index are never refused', async () => {
+		const net = new CountingTransactor()
+		const ids = ['turns', 'turns.index']
+		const a = await openMachine(net, ids)
+		await a.coordinator.commit(await a.stage(0))
+		const b = await openMachine(net, ids)
+		await b.coordinator.commit(await b.stage(1))
+
+		const transaction = await a.stage(2)
+		net.pends = 0
+		await a.coordinator.commit(transaction)
+		expect(net.pends, 'each collection is pended once').to.equal(2)
+
+		const reader = await openMachine(net, ids)
+		for (const id of ids) {
+			for (const key of [0, 1, 2]) {
+				expect(await reader.trees.get(id)!.get(key), `${id} row ${key}`).to.deep.equal(row(key))
+			}
+		}
+	})
+
+	it('costs one request per staged collection when nothing is new, and none for a registered one with nothing staged', async () => {
+		const net = new CountingTransactor()
+		const machine = await openMachine(net, ['staged-a', 'staged-b', 'idle'])
+		// Two commits before the measured one, since a handle asks for the header and the log tail in one
+		// request only once a refresh has found a committed header (`Collection.logTailId`).
+		await machine.coordinator.commit(await machine.stage(0))
+		await machine.coordinator.commit(await machine.stage(1))
+
+		const transaction = await machine.stage(2, ['staged-a', 'staged-b'])
+		const { requests, fetchesPerBlock } = await net.cost(async () => { await machine.coordinator.commit(transaction) })
+		expect(requests, `requests: ${JSON.stringify(net.requests)}`).to.be.at.most(2)
+		expect(fetchesPerBlock.has('idle'), 'the idle collection is not read').to.be.false
 	})
 })
 

@@ -13,6 +13,9 @@
  * on every commit path an insert can take: the single-tree `sync()` of legacy mode, legacy mode's batched
  * commit of several trees, and a `TransactionCoordinator` commit in session mode. Before #42 each
  * collection was its own pair of records, at four requests per collection (24 for five indexes).
+ *
+ * And it holds when the other machine wrote last: a commit refreshes what it is about to write before its
+ * first attempt. Without that the attempt is refused and retried, at 13 requests with one index.
  */
 import { expect } from 'chai';
 import { TransactionCoordinator } from '@optimystic/db-core';
@@ -33,19 +36,25 @@ async function enableSessionMode(node: MeshDbNode, coordinatorTransactor: Constr
 /**
  * The cluster requests node 1 receives while node 0 runs one insert into `T`, after a first insert has
  * initialized the table and created its collections. `T` has `indexes` secondary indexes, one per
- * column besides the key. Node 0's transactor coordinates its own writes.
+ * column besides the key. Node 0's transactor coordinates its own writes. With `otherWritesLast`, node 1
+ * inserts a row of its own between node 0's two.
  */
-async function requestsForOneInsert(mode: Mode, uri: string, indexes: number): Promise<number> {
+async function requestsForOneInsert(mode: Mode, uri: string, indexes: number, otherWritesLast = false): Promise<number> {
 	const { mesh, transactorFor } = await startMockMesh(2);
-	const node = createMeshDbNode(transactorFor(0));
 	const columns = Array.from({ length: Math.max(indexes, 1) }, (_, i) => `c${i}`);
-	await node.db.exec(`create table T (id integer primary key, ${columns.map(c => `${c} text not null`).join(', ')}) using optimystic('${uri}')`);
-	for (const column of columns.slice(0, indexes)) {
-		await node.db.exec(`create index T_${column} on T (${column})`);
-	}
+	const openNode = async (index: number): Promise<MeshDbNode> => {
+		const node = createMeshDbNode(transactorFor(index));
+		await node.db.exec(`create table T (id integer primary key, ${columns.map(c => `${c} text not null`).join(', ')}) using optimystic('${uri}')`);
+		for (const column of columns.slice(0, indexes)) {
+			await node.db.exec(`create index T_${column} on T (${column})`);
+		}
+		return node;
+	};
+	const node = await openNode(0);
 	if (mode === 'session') await enableSessionMode(node, transactorFor(0));
 	const insert = (id: number) => `insert into T (id, ${columns.join(', ')}) values (${id}, ${columns.map(c => `'${c}-${id}'`).join(', ')})`;
 	await node.db.exec(insert(1));
+	if (otherWritesLast) await (await openNode(1)).db.exec(insert(3));
 
 	const otherId = mesh.nodes[1]!.peerId.toString();
 	let requests = 0;
@@ -68,6 +77,10 @@ describe('one SQL insert on a two-node mesh: cluster requests to the other node'
 
 	it('session mode: an insert into a table with an index costs three, its collections travelling together', async () => {
 		expect(await requestsForOneInsert('session', 'tree://request-count/session-indexed', 1)).to.equal(3);
+	});
+
+	it('legacy mode: an insert into a table with an index costs three straight after the other machine inserted', async () => {
+		expect(await requestsForOneInsert('legacy', 'tree://request-count/legacy-other-wrote-last', 1, true)).to.equal(3);
 	});
 
 	it('legacy mode: an insert into a table with five indexes costs three', async () => {

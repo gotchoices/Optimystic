@@ -50,9 +50,10 @@ accepted one-extra-request cost recorded at `Collection.logTailId` in
 `packages/db-core/src/collection/collection.ts`). An idle poll therefore costs one
 request per tree rather than the seven or more it used to. A write's refresh pays the same one
 request when the tail shows nothing newer, whether it is a head commit's opening refresh
-(`Collection.commitHead`, `TransactionCoordinator.commitEntry`) or a retry's: the walk starts from
-that same tail block, so an entry of the write that the tail does not show is one the walk could not
-find either. The budgets are asserted in
+(`Collection.commitHead`, `TransactionCoordinator.commitEntry`), the one a transaction's commit opens
+with on each collection it is about to write (`TransactionCoordinator.refreshStaged`), or a retry's: the
+walk starts from that same tail block, so an entry of the write that the tail does not show is one the
+walk could not find either. The budgets are asserted in
 `packages/db-core/test/refresh-read-cost.spec.ts`.
 
 On a peer-to-peer node that request is a network round trip only when another machine
@@ -775,8 +776,9 @@ the index tree, a legacy commit with several trees to push pends **all** of them
 before committing **any**, through a per-commit coordinator over exactly those trees
 (`commitBatchLegacy` in
 `packages/quereus-plugin-optimystic/src/optimystic-adapter/txn-bridge.ts`), so the
-refusal — at pend, or in the replay the refresh between attempts runs — arrives while
-nothing of the loser's is durable and the whole transaction rolls back cleanly. Session
+refusal — in the replay of the refresh the commit opens with, at pend, or in the replay of a
+refresh between attempts — arrives while nothing of the loser's is durable and the whole
+transaction rolls back cleanly. Session
 (coordinator) mode pends the same way. What remains in both is the commit-phase
 residual (`CoordinatorPartialCommitError`, see
 [transactions.md](transactions.md)); the per-tree sweep, with its pre-flight refresh
@@ -1187,6 +1189,8 @@ Collection.sync()
           → handleConsensus()          # Winner executes operations
             → StorageRepo.pend/commit  # Applies to local storage, the log tail first
 ```
+
+**A commit refreshes what it is about to write before its first attempt.** Nothing else in a write does: a point read never refreshes, so an insert's key check leaves the table and its indexes at the revision this handle last saw, and a write that followed another machine's would be refused once and retried. `Collection.updateAndSync` refreshes its one collection. `TransactionCoordinator.commit` in `packages/db-core/src/transaction/coordinator.ts` refreshes every collection with something staged, all at once, for the SQL layer's legacy batches and session mode alike (`refreshStaged`); a registered collection with nothing staged is not read. On a machine that stores the table that is a local read. On one that does not, it is one round trip however many indexes there are, saved several times over when another machine wrote last. A refusal it finds, such as a key another writer took, ends the commit with nothing sent, once every refresh has finished. The one commit that does not open this way is the same transaction committed again after a clean failure (`failedCommitId`): the failed commit's last attempt may have stored its log entry, and with the in-flight mark gone a refresh would take that entry for another writer's and log the actions twice. Its first attempt, at the unchanged revision, finishes that entry instead.
 
 A consensus record's storage applies (`StorageRepo.pend` / `commit`) end with one flush of the node's store between them — one for the record's pends, one for its commits, however many collections it covers — with the window its cohort allows (strict for a solo write), after each request's block latches are released and before any of their change events fire. The caller runs its whole apply loop inside one write group (`StorageRepo.applyInOneGroup`) to get that; see [packages/db-p2p/docs/storage.md §6](../packages/db-p2p/docs/storage.md#6-a-write-survives-a-crash-once-a-flush-called-after-it-has-resolved).
 
@@ -1949,8 +1953,8 @@ StorageRepo.commit → CollectionChangeEvent → transactor.onCollectionChange
   writer committed, a durable invalidation, or another lineage, with the revision
   adopted, from inside the refresh's await-free adopt step (`Collection.forgetAndAdopt`).
   So it fires whichever path refreshed — a read's pull-on-read, the offline drain's
-  head commit, the coordinator's refresh between attempts — and never for the handle's
-  own commits: a successful one is folded in and the held revision moves past it, a
+  head commit, the coordinator's refresh before its first attempt or between attempts — and
+  never for the handle's own commits: a successful one is folded in and the held revision moves past it, a
   torn one is finished and consumed as the write's own, and one still on the network
   defers the refresh. An open walks nothing and reports nothing. Each handle reports
   what it adopted, so two handles over one collection in one `Database` report each

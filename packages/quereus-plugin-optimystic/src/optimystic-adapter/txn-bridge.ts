@@ -1147,8 +1147,8 @@ export class TransactionBridge {
     // failure on the FIRST tree, or a queue that refused the entry): a clean
     // snapshot-restore rollback is correct.
     // A concurrency-refused duplicate key (TreeKeyTakenError anywhere in the cause
-    // chain — session mode surfaces it raw out of the coordinator's inter-attempt
-    // refresh; the legacy sweep has already mapped it, which mapCommitRefusal
+    // chain — session mode surfaces it raw out of the coordinator's refresh, the opening
+    // one or one between attempts; the legacy sweep has already mapped it, which mapCommitRefusal
     // detects and passes through) is rewrapped as the ordinary UNIQUE-constraint
     // error so the loser sees the same refusal a sequential duplicate produces.
     // The commit's failure is the answer; a restore that fails inside this rollback has
@@ -1592,10 +1592,10 @@ export class TransactionBridge {
    *
    * Failures reach {@link commitTransaction}'s catch, which already handles both shapes:
    * - **Nothing durable** (a pend refused, the retry budget spent on clean losses, or a guard
-   *   refusal thrown by the coordinator's refresh between attempts — the losing writer's
-   *   replay of a key, unique value or row a rival won): the coordinator restored every
-   *   tracker to its pre-append state and threw; the bridge rolls the trees back to their
-   *   pre-transaction snapshots and maps a guard refusal to the ordinary constraint message.
+   *   refusal thrown by one of the coordinator's refreshes, before its first attempt or between
+   *   attempts — the losing writer's replay of a key, unique value or row a rival won): the
+   *   coordinator restored every tracker to its pre-append state and threw; the bridge rolls
+   *   the trees back to their pre-transaction snapshots and maps a guard refusal to the ordinary constraint message.
    * - **A commit-phase split** (`CoordinatorPartialCommitError`: some collections committed
    *   durably after every pend succeeded, and one was still refused when the coordinator's
    *   retry budget ended — a returned refusal, such as this node's own replica being behind
@@ -1610,15 +1610,10 @@ export class TransactionBridge {
    * On success, resolves to the coordinator's answer: who holds each collection it wrote.
    */
   private async commitBatchLegacy({ collections, transactor }: LegacyBatch, lane: Lane): Promise<TransactionDurability | undefined> {
-    // NOTE: the batch pends each tree at the revision this handle currently holds for it — the
-    // coordinator does not refresh before its first attempt, where the sweep's `updateAndSync`
-    // did. A tree a rival advanced since this handle last refreshed it therefore costs one
-    // refused attempt before the retry pends fresh: the refused pend, its cancel and the first
-    // backoff, about 0.9 s on a link with a 300 ms round trip. A tree this node's own replica is
-    // behind on is accepted at pend and costs a refused commit plus a retry round instead, which
-    // the coordinator finishes forward. An index is not read before an insert, so this needs no
-    // contention, only another machine having written last; the fix is backlog
-    // `debt-an-insert-into-an-indexed-table-is-refused-once-after-another-machine-writes`.
+    // NOTE: the coordinator refreshes each tree before its first attempt, but on a node that stores
+    // the tree that refresh reads the node's own replica. A tree that replica is behind on is
+    // accepted at pend and costs a refused commit plus a retry round, which the coordinator
+    // finishes forward.
     const coordinator = new TransactionCoordinator(
       transactor,
       new Map(collections.map(collection => [collection.id, collection])),

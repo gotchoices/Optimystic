@@ -23,9 +23,10 @@ This document describes the architecture for multi-collection transactions in Op
 > - **Several trees** (a table and its indexes, or two tables mutated in one SQL
 >   transaction): one pend-all-then-commit-all batch through a `TransactionCoordinator`
 >   built for that commit alone over exactly those trees' collections
->   (`commitBatchLegacy`). Every tree is pended before any is committed, so the failures
->   that matter — a rival took a key or a unique value, or changed a row this write read
->   — are met at pend, or at the refresh between attempts where the losing tree's replay
+>   (`commitBatchLegacy`). The coordinator refreshes every tree before its first attempt,
+>   and pends every tree before it commits any, so the failures that matter — a rival took
+>   a key or a unique value, or changed a row this write read — are met at pend, or at a
+>   refresh (the opening one or one between attempts) where the losing tree's replay
 >   refuses the guarded entry, while nothing is durable: the whole transaction rolls back
 >   cleanly and the client sees the ordinary constraint message. This is what closed the
 >   field-reported tear in which two machines inserting the same unique value at the
@@ -167,8 +168,8 @@ This document describes the architecture for multi-collection transactions in Op
 >   losing response says so via `StaleFailure.conflict`, read through
 >   `isConflictFailure`; nothing durable) is now re-driven
 >   **automatically** by `coordinator.commit()`: a bounded, jittered backoff retry
->   that re-reads each collection to fresh revisions between attempts (the same
->   default policy as `Collection.sync` — see
+>   that re-reads each collection to fresh revisions between attempts, as the commit did
+>   for each one it writes before the first (the same default policy as `Collection.sync` — see
 >   [`utility/backoff.ts`](../packages/db-core/src/utility/backoff.ts), including the
 >   rule that stops sleeping once a write has lost `SlotHoldAfterLosses` attempts to
 >   confirmed committed revisions, the latest included, because cohort members then hold

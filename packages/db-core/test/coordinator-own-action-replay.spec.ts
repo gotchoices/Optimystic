@@ -267,6 +267,29 @@ describe('TransactionCoordinator: own committed action on retry', () => {
 		expect(await unlandedBlocks(inner, collectionId, transaction.id)).to.deep.equal([]);
 	});
 
+	it('committing the same transaction again after a refusal that had landed logs the action once', async () => {
+		// The refused commit's only attempt is stored and no refresh follows it. The second commit must
+		// not open with one: with the in-flight mark gone it would read that entry as another writer's
+		// and replay the staged action into a second.
+		const collectionId = 'coord-torn-recommit';
+		const inner = new TestTransactor();
+		const transactor = new CommitLandsButReportsStale(inner);
+		const collection = await Collection.createOrOpen<SpecAction>(transactor, collectionId, init());
+		const coordinator = new TransactionCoordinator(transactor, new Map([[collectionId, collection]]));
+		const transaction = await stage(coordinator, [{ collectionId, value: 'local' }]);
+
+		let refusal: unknown;
+		try {
+			await coordinator.commit(transaction, { ...retryFast, maxAttempts: 1 });
+		} catch (err) { refusal = err; }
+		expect(refusal, 'the first commit is told it lost').to.be.instanceOf(CoordinatorStaleLossError);
+
+		await coordinator.commit(transaction, retryFast);
+		const reader = await Collection.createOrOpen<SpecAction>(inner, collectionId, init());
+		expect(await logValues(reader), 'one log entry').to.deep.equal(['local']);
+		expect(await unlandedBlocks(inner, collectionId, transaction.id)).to.deep.equal([]);
+	});
+
 	it('one participant tearing while another cleanly loses leaves each action logged once', async () => {
 		const tornId = 'coord-torn-multi-a';
 		const lostId = 'coord-torn-multi-b';

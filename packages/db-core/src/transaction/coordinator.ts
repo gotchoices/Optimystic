@@ -337,8 +337,14 @@ type AttemptDriver = {
 	/** Whether the cycle opens with a refresh round before its first attempt. The per-entry commit
 	 * does, as `Collection.commitHead` does: the queue re-drives an entry under the id of an attempt
 	 * that may have landed, and the opening refresh is what finds and finishes that attempt's entry
-	 * instead of committing a second copy. A transaction's commit does not; its id is fresh. */
+	 * instead of committing a second copy. A transaction's commit has no entry of its own to find,
+	 * its id being fresh; it catches up with other writers through {@link prepare} instead. */
 	readonly opensWithRefresh: boolean;
+	/** Run once, ahead of the first attempt and behind the abort check. A transaction's commit
+	 * refreshes what it is about to write here (see {@link TransactionCoordinator.refreshStaged}).
+	 * Not a refresh round: it runs outside any in-flight mark, finishes no entry of the write's own,
+	 * and a failure ends the cycle with nothing sent. */
+	prepare?(): Promise<void>;
 	/** One attempt under the aged retry `priority`: every collection it committed, with who holds
 	 * it. Throws {@link CoordinatorStaleLossError} for a clean loss, and for a partial landing retried
 	 * forward, whose committed participants it has already recorded in `cycle.saved`. */
@@ -593,6 +599,16 @@ export class TransactionCoordinator {
 		preSnapshot: Map<Collection<any>, CollectionSnapshot<any>>;
 	}>();
 
+	/** The transaction whose {@link commit} last failed cleanly after an attempt had started, which
+	 * does not open with a refresh when it is committed again. Its last attempt may have stored its
+	 * log tail with no refresh after it, and by now neither the in-flight mark nor the retained
+	 * attempt is left, so a refresh would take that entry for another writer's and replay the staged
+	 * actions into a second one. The first attempt, at the unchanged revision, finishes it instead.
+	 *
+	 * One id is enough: at most one stamp is open (see {@link stampData}), and a different transaction
+	 * committed in between would carry the failed one's staged actions itself. */
+	private failedCommitId: ActionId | undefined;
+
 	/** See {@link PendValidationMode}; fixed for the coordinator's lifetime, so every pend it
 	 * sends has one shape. */
 	private readonly pendValidation: PendValidationMode;
@@ -743,6 +759,11 @@ export class TransactionCoordinator {
 	/**
 	 * Commit a transaction with a bounded, jittered backoff retry around a CLEAN stale loss.
 	 *
+	 * Opens by refreshing every collection it is about to write ({@link refreshStaged}), so a table
+	 * another machine wrote last costs that read rather than a refused attempt. A refusal found there
+	 * (another writer took the key or changed the row) leaves this method bare, with nothing sent.
+	 * Committing the same transaction again after a clean failure skips it ({@link failedCommitId}).
+	 *
 	 * The single-attempt work lives in {@link commitOnce}; {@link commitAttempts} re-drives it when
 	 * the attempt fails as a clean optimistic-concurrency loss ({@link CoordinatorStaleLossError} —
 	 * nothing durably committed, every tracker restored to its pre-append state). Before each
@@ -808,6 +829,7 @@ export class TransactionCoordinator {
 		const driver: AttemptDriver = {
 			actionId: transaction.id as ActionId,
 			opensWithRefresh: false,
+			prepare: this.failedCommitId === transaction.id ? undefined : () => this.refreshStaged(),
 			attempt: priority => {
 				// Age the transaction's advisory priority by the losses taken so far (see
 				// RetryBudget.priority). Set on the transaction itself because a validated pend carries
@@ -848,6 +870,10 @@ export class TransactionCoordinator {
 				// The stamp is released, as on the attempt-level partial path (which has already
 				// released it): the transaction can no longer be cleanly rolled back.
 				this.stampData.delete(transaction.stamp.id);
+			} else if (cycle.participants.size > 0) {
+				// Only commitOnce adds participants, so a commit that failed in its opening refresh
+				// still refreshes when it is tried again.
+				this.failedCommitId = transaction.id;
 			}
 			throw reported;
 		} finally {
@@ -861,10 +887,10 @@ export class TransactionCoordinator {
 	}
 
 	/**
-	 * The retry loop behind {@link commit} and {@link commitEntry}: every attempt, and the refresh
-	 * rounds between them, over the `driver`'s steps and the budget `options` sets
-	 * ({@link RetryBudget}). Records what it learns in `cycle`; the caller owns turning a failure into
-	 * the right report. On success, reports every participant the cycle saved together with what the
+	 * The retry loop behind {@link commit} and {@link commitEntry}: the driver's opening step
+	 * (`prepare`, or a refresh round), every attempt, and the refresh rounds between them, over the
+	 * `driver`'s steps and the budget `options` sets ({@link RetryBudget}). Records what it learns in
+	 * `cycle`; the caller owns turning a failure into the right report. On success, reports every participant the cycle saved together with what the
 	 * final attempt committed (see {@link commit}'s return).
 	 *
 	 * Only a CLEAN stale loss is retried. A partial landing on a hard failure, an expired transaction,
@@ -875,6 +901,10 @@ export class TransactionCoordinator {
 	 */
 	private async commitAttempts(driver: AttemptDriver, cycle: CommitCycle, options?: SyncOptions): Promise<TransactionDurability | undefined> {
 		const budget = new RetryBudget(options);
+		if (driver.prepare !== undefined) {
+			budget.assertOpen();
+			await driver.prepare();
+		}
 		if (driver.opensWithRefresh) {
 			budget.assertOpen();
 			await this.refreshRounds(driver, budget);
@@ -910,7 +940,10 @@ export class TransactionCoordinator {
 
 	/**
 	 * Back off, refresh, and keep refreshing while a round reports that a participant's half-landed
-	 * write could not be finished YET. Re-reading fresh state before re-attempting is what lets the
+	 * write could not be finished YET. Runs after a refused attempt, and ahead of the first one for a
+	 * driver that `opensWithRefresh`; a transaction's opening {@link refreshStaged} is not a round.
+	 *
+	 * Re-reading fresh state before re-attempting is what lets the
 	 * next attempt pend against current revisions (mirrors how Collection.sync calls updateInternal()
 	 * before retrying), and a participant whose log tail landed despite the reported loss finds its
 	 * own entry here and FINISHES that action before consuming it (Collection.completeOwnEntry, from
@@ -937,6 +970,37 @@ export class TransactionCoordinator {
 			}
 			budget.recordRefusedRound(refused);
 		}
+	}
+
+	/**
+	 * Bring every collection {@link commit} is about to write up to date before its first attempt, as
+	 * `Collection.updateAndSync` does for a single tree. Nothing else in a write refreshes a table or
+	 * its indexes, so without this every write that follows another machine's is refused once.
+	 *
+	 * Only what is staged: the registry of a session holds every table its database has opened, and
+	 * each would cost a read. All at once, so a machine that stores none of them pays one round trip
+	 * however many there are; each refresh takes and releases its own collection's latch, so none
+	 * waits for another while holding one. Every refresh finishes before the first failure is thrown,
+	 * in {@link stagedCollections} order: one still running while the caller rolls back would replay
+	 * into a tracker being restored.
+	 *
+	 * NOTE: one read request per collection. If a machine that does not store the table shows slow
+	 * indexed writes, read the log ends together as `Collection.readCommittedTails` does and hand them
+	 * to each refresh: with five indexes that took an insert from 11.3 reads to 4.0 on the in-process
+	 * mesh, with no change in time, but the mesh does not model opening a stream, and a node keeps only
+	 * one prepared per peer and protocol.
+	 */
+	private async refreshStaged(): Promise<void> {
+		const staged = this.stagedCollections();
+		const outcomes = await Promise.allSettled(staged.map(({ collection }) => collection.update()));
+		const failures = outcomes.flatMap((outcome, i) =>
+			outcome.status === 'rejected' ? [{ collectionId: staged[i]!.collectionId, error: outcome.reason as unknown }] : []);
+		if (failures.length === 0) {
+			return;
+		}
+		log('commit:opening-refresh-failed failures=%o', failures.map(({ collectionId, error }) =>
+			`${collectionId}: ${error instanceof Error ? error.message : String(error)}`));
+		throw failures[0]!.error;
 	}
 
 	/** Every registered collection as a refresh-round participant of a transaction's commit.

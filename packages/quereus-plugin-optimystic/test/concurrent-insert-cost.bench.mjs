@@ -25,6 +25,10 @@
 // that was also running other work. Three repeats, six rows per writer (four at the 30 s pace), the median over
 // all acknowledged rows. What the figures mean is in docs/crdt-sync.md, Migration Path.
 //
+// The one-index figures were measured again later that day, at commit c3c3534c plus the change that has a commit
+// of several collections refresh them before its first attempt. They come from another session, so compare them
+// with the bare ones only roughly.
+//
 // 150 ms one way. Seconds per insert, median / worst; attempts per acknowledged insert; inserts that failed,
 // each after 28 to 55 s of retries; seconds until every machine could read every row, own then shared.
 //
@@ -32,21 +36,21 @@
 //   0, bare              2     1.01 / 1.08  0.96 / 0.98  2.04 / 2.22     1.92    0 of 36      5.8,  12.5
 //                        4     1.98 / 2.01  2.00 / 2.30  2.06 / 30.8     2.79    4 of 72     12.0,  51.6
 //                        8     2.02 / 2.08  2.34 / 3.18  3.39 / 35.9     5.59    27 of 144   14.3, 105.1
-//   0, one index         2     0.97 / 1.00  0.99 / 1.02  2.02 / 2.08     1.92    0 of 36      6.0,  12.2
-//                        4     1.99 / 2.04  1.94 / 2.05  1.96 / 30.6     2.42    3 of 72     11.8,  51.2
-//                        8     2.37 / 2.57  2.93 / 3.52  3.60 / 55.6     5.43    29 of 144   18.7, 135.3
+//   0, one index         2     1.04 / 1.12  1.05 / 1.14  2.15 / 6.63     1.72    0 of 36      6.3,  13.5
+//                        4     2.10 / 2.26  2.07 / 2.21  2.04 / 28.9     2.22    3 of 72     12.5,  49.1
+//                        8     2.26 / 2.50  3.37 / 4.33  3.82 / 53.0     5.11    24 of 144   21.0, 136.6
 //   5 s, bare            2     0.95 / 0.99  0.98 / 1.28  0.96 / 1.99     1.17    0 of 36
 //                        4     1.96 / 2.02  1.95 / 2.38  3.32 / 20.6     2.03    0 of 72
 //                        8     2.17 / 2.28  2.15 / 2.56  5.19 / 35.6     4.34    11 of 144
-//   5 s, one index       2                               1.03 / 2.67     1.47    0 of 36
-//                        4                               3.59 / 22.8     2.79    1 of 72
+//   5 s, one index       2                               1.00 / 2.13     1.14    0 of 36
+//                        4                               3.35 / 25.4     2.39    1 of 72
 //   30 s, bare           2                               0.98 / 1.07     1.00    0 of 24
 //                        4                               2.01 / 5.56     1.21    0 of 48
 //                        8                               2.18 / 21.8     1.58    0 of 96
 //
 // The shared medians of the three repeats lay within 0.2 s of each other, except at 4 machines and 5 s (2.6 to
-// 3.4 bare, 3.5 to 4.7 indexed), 2 machines and 5 s indexed (1.0 to 1.8), and 8 machines back to back (2.7 to
-// 6.1 bare, 3.5 to 3.8 indexed) and at 5 s (3.8 to 5.7). A back-to-back median is mostly the winner's: one writer
+// 3.4 bare, 2.1 to 3.4 indexed), 2 machines back to back indexed (1.2 to 2.2), and 8 machines back to back (2.7 to
+// 6.1 bare, 3.4 to 4.6 indexed) and at 5 s (3.8 to 5.7). A back-to-back median is mostly the winner's: one writer
 // streams its rows while the others back off, so read the worst beside it.
 //
 // Every solo insert was 3 round trips one after another with two machines and 6 with four or eight. Requests to
@@ -54,12 +58,14 @@
 //
 // No delay, back to back, no insert failed. Seconds, median, with the worst for shared. The processor is the whole
 // cost here: 8 machines' `own` is eight commits sharing one thread, and says little about eight machines.
-// The solo cells were measured with two slices of the grid, so they are given as a range.
+// The bare solo cells were measured with two slices of the grid, so they are given as a range. The processor was
+// slower in the one-index session, not the commit: a solo insert with four machines, measured again straight after
+// with that refresh and with it switched off, took 0.08 s either way.
 //
 //   machines   bare: solo, own, shared                  one index: solo, own, shared
-//      2       0.022 to 0.028, 0.091, 0.036 / 0.33      0.026 to 0.031, 0.078, 0.043 / 0.38
-//      4       0.045 to 0.073, 0.276, 0.091 / 2.63      0.041 to 0.059, 0.162, 0.055 / 1.44
-//      8       0.115 to 0.314, 0.767, 0.109 / 5.82      0.226,          1.69,  0.140 / 9.50
+//      2       0.022 to 0.028, 0.091, 0.036 / 0.33      0.039, 0.078, 0.043 / 0.39
+//      4       0.045 to 0.073, 0.276, 0.091 / 2.63      0.110, 0.381, 0.104 / 2.51
+//      8       0.115 to 0.314, 0.767, 0.109 / 5.82      0.243, 1.66,  0.237 / 13.7
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
@@ -128,15 +134,13 @@ function openMachine(transactor) {
 	return { db, counts: counted.counts };
 }
 
-async function idsIn(db, table, where = '') {
+async function idsIn(db, table) {
 	const ids = [];
-	for await (const row of db.eval(`select Id from ${table} ${where}`)) ids.push(row.Id);
+	for await (const row of db.eval(`select Id from ${table}`)) ids.push(row.Id);
 	return ids;
 }
 
-/** Every machine declares every table and index, each table gets one row, every machine reads every table
- * and index. A write does not refresh an index before its first attempt, so a machine that had not read
- * the index since the seed row would lose that attempt to nobody. */
+/** Every machine declares every table and index, each table gets one row, every machine reads every table. */
 async function declareTables(machines, tables, indexes) {
 	for (const { db } of machines) {
 		for (const table of tables) {
@@ -146,10 +150,7 @@ async function declareTables(machines, tables, indexes) {
 	}
 	for (const table of tables) await insertRow(machines[0].db, table, 'seed', 'seed');
 	for (const { db } of machines) {
-		for (const table of tables) {
-			await idsIn(db, table);
-			if (indexes > 0) await idsIn(db, table, `where Author = 'seed'`);
-		}
+		for (const table of tables) await idsIn(db, table);
 	}
 }
 
