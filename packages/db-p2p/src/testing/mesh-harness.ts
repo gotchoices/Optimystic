@@ -233,6 +233,73 @@ export interface MeshFailureConfig {
 	 * delivered). A coordinator then never carries records to them, nor defers a pend's delivery to them.
 	 */
 	carryUnawarePeers?: Set<string>;
+	/**
+	 * Every request one node sends another waits this long on the way out and again on the way back,
+	 * answer or error. The wait out comes before {@link onClusterDelivery} and the
+	 * `failingPeers`/`silentPeers` checks, so a refusal by an unreachable peer costs a round trip too.
+	 * Read per request, so it can be switched on after setup. Unset or 0 → no wait.
+	 *
+	 * A node reaching itself crosses no link. Neither does a key-network lookup, which production answers
+	 * from the local routing table, nor a transactor that runs on no node (`buildNetworkTransactor`).
+	 * Two costs of a real link are left out: opening the stream, a further round trip when none was
+	 * prepared (`test/stream-open-costs-a-round-trip.spec.ts`), and bandwidth, since records cross as objects.
+	 */
+	linkOneWayMs?: number;
+	/** Observes every request one node sends another, once it has been answered or has failed. */
+	onNodeRequest?: (request: NodeRequest) => void;
+}
+
+/** Which of the five paths between nodes a request took: a consensus delivery, a transactor's call to
+ *  another node's coordinator, a latest-revision consult, an archive fetch, or a lineage question. */
+export type NodeRequestKind = 'cluster' | 'repo' | 'consult' | 'archive' | 'lineage';
+
+/** One request between two nodes, as {@link MeshFailureConfig.onNodeRequest} reports it. */
+export interface NodeRequest {
+	/** Peer ids of the two ends. */
+	from: string;
+	to: string;
+	kind: NodeRequestKind;
+	/** `performance.now()` as the request was sent and as its answer or error arrived, link waits included. */
+	startedAt: number;
+	endedAt: number;
+}
+
+/**
+ * Sends one request from node `from` to node `to` over the mesh's simulated link. `send` runs at the far
+ * end and is handed the target, `undefined` when the mesh has no such node.
+ */
+type CrossLink = <T>(from: string, to: string, kind: NodeRequestKind, send: (target: MeshNode | undefined) => Promise<T>) => Promise<T>;
+
+/**
+ * The one way a node reaches another. Paths take this instead of the node list, so a new one cannot
+ * find its target without being delayed and reported (`MeshFailureConfig.linkOneWayMs`, `onNodeRequest`).
+ *
+ * With neither set it returns `send`'s own promise: an added `await` would change how concurrent
+ * requests interleave in every spec built on the harness.
+ */
+function makeCrossLink(nodes: readonly MeshNode[], failures: MeshFailureConfig): CrossLink {
+	return (from, to, kind, send) => {
+		const arrive = () => send(nodes.find(node => node.peerId.toString() === to));
+		const { linkOneWayMs = 0, onNodeRequest } = failures;
+		if (from === to || (linkOneWayMs === 0 && onNodeRequest === undefined)) return arrive();
+		return overObservedLink(arrive, linkOneWayMs, (startedAt, endedAt) => onNodeRequest?.({ from, to, kind, startedAt, endedAt }));
+	};
+}
+
+/** `arrive`, with the link's wait before it and after it, reported once the answer or error is back. */
+async function overObservedLink<T>(arrive: () => Promise<T>, oneWayMs: number, report: (startedAt: number, endedAt: number) => void): Promise<T> {
+	const startedAt = performance.now();
+	await linkWait(oneWayMs);
+	try {
+		return await arrive();
+	} finally {
+		await linkWait(oneWayMs);
+		report(startedAt, performance.now());
+	}
+}
+
+async function linkWait(ms: number): Promise<void> {
+	if (ms > 0) await new Promise<void>(resolve => setTimeout(resolve, ms));
 }
 
 class MockPeerNetwork implements IPeerNetwork {
@@ -427,21 +494,19 @@ const consultAnswerOf = async (target: MeshNode, blockId: BlockId, context: Acti
  * path's latest-revision consult, where silence REJECTS — the coordinator counts "did not answer"
  * separately from "holds nothing".)
  *
- * `nodes` is captured by reference and is fully populated by the time this is invoked.
- *
  * NOTE: the archive served here always carries exactly ONE revision — the peer's current latest —
  * because that is all a repo read surfaces. Enough for repair, which only ever targets one
  * `(rev, actionId)`. If a spec ever needs a gap-fill across a revision RANGE, `serveBlockArchive`
  * has to grow a real range and both callers get it at once.
  */
-const makeFetchArchive = (nodes: MeshNode[], selfPeerId: string, failures: MeshFailureConfig) =>
-	async (peerIdStr: string, blockId: BlockId): Promise<BlockArchive | undefined> => {
-		if (peerIdStr === selfPeerId) return undefined;
-		if (failures.silentPeers?.has(peerIdStr)) return undefined;
-		const target = nodes.find(n => n.peerId.toString() === peerIdStr);
-		if (!target) return undefined;
-		return await serveBlockArchive(target.storageRepo, blockId);
-	};
+const makeFetchArchive = (crossLink: CrossLink, selfPeerId: string, failures: MeshFailureConfig) =>
+	(peerIdStr: string, blockId: BlockId): Promise<BlockArchive | undefined> =>
+		crossLink(selfPeerId, peerIdStr, 'archive', async target => {
+			if (peerIdStr === selfPeerId) return undefined;
+			if (failures.silentPeers?.has(peerIdStr)) return undefined;
+			if (!target) return undefined;
+			return await serveBlockArchive(target.storageRepo, blockId);
+		});
 
 /**
  * One cohort peer's answer to the lineage question, read straight from its `StorageRepo` by the SAME
@@ -449,13 +514,14 @@ const makeFetchArchive = (nodes: MeshNode[], selfPeerId: string, failures: MeshF
  * `libp2p-node-base`'s `blockLineageCallback`, which both repair paths take. A silent peer, or an
  * asking instance a restart has stopped, rejects, which the round reads as a silent claimant.
  */
-const makeAskLineage = (nodes: MeshNode[], failures: MeshFailureConfig, lifetime: NodeLifetime): BlockLineageAsk =>
-	async (peerIdStr, blockId, target) => {
-		const peer = lifetime.stopped || failures.silentPeers?.has(peerIdStr)
-			? undefined
-			: nodes.find(n => n.peerId.toString() === peerIdStr);
-		if (!peer) throw new Error(`lineage question to ${peerIdStr} went unanswered`);
-		return await serveLineageAnswer(peer.storageRepo, blockId, target);
+const makeAskLineage = (crossLink: CrossLink, selfPeerId: string, failures: MeshFailureConfig, lifetime: NodeLifetime): BlockLineageAsk =>
+	(peerIdStr, blockId, asked) => {
+		const unanswered = (): Error => new Error(`lineage question to ${peerIdStr} went unanswered`);
+		if (lifetime.stopped) return Promise.reject(unanswered());
+		return crossLink(selfPeerId, peerIdStr, 'lineage', async target => {
+			if (!target || failures.silentPeers?.has(peerIdStr)) throw unanswered();
+			return await serveLineageAnswer(target.storageRepo, blockId, asked);
+		});
 	};
 
 /**
@@ -536,6 +602,7 @@ export async function createMesh(nodeCount: number, options: MeshOptions): Promi
 	);
 
 	const nodes: MeshNode[] = [];
+	const crossLink = makeCrossLink(nodes, failures);
 	const peerNetwork = new MockPeerNetwork();
 	// One real reconcile callback per node, shared between the member's commit-path `reconcileBlock`
 	// and the coordinator's read-path `acquireBlockFromCohort` — production shares one instance
@@ -655,7 +722,7 @@ export async function createMesh(nodeCount: number, options: MeshOptions): Promi
 		// distinct peers must agree on the target `(rev, actionId)` AND on the block content, or the
 		// pass declines, persisting nothing. `reputation` is omitted — no reputation subsystem in the
 		// harness.
-		const fetchArchive = makeFetchArchive(nodes, peerId.toString(), failures);
+		const fetchArchive = makeFetchArchive(crossLink, peerId.toString(), failures);
 		const reconcileBlock = createReconcileBlock({
 			selfPeerId: peerId.toString(),
 			// A stopped instance fetches nothing — the production fetch swallows a failed dial into
@@ -670,7 +737,7 @@ export async function createMesh(nodeCount: number, options: MeshOptions): Promi
 			repairCorroborationClusterSize: policy.repairCorroborationClusterSize,
 			// Production shape: a successful restore reports the corroborating peers as holders.
 			onBlockHolders: options.onBlockHolders && ((holders) => options.onBlockHolders!(meshNode, holders)),
-			askLineage: makeAskLineage(nodes, failures, lifetime)
+			askLineage: makeAskLineage(crossLink, peerId.toString(), failures, lifetime)
 		});
 		reconcileByPeer.set(peerId.toString(), reconcileBlock);
 
@@ -709,14 +776,17 @@ export async function createMesh(nodeCount: number, options: MeshOptions): Promi
 		});
 	};
 
-	// Cluster traffic to a node, resolved per call: a delivery always reaches the target's CURRENT
-	// member, so a restarted node answers with its new instance.
-	const createClusterClient = (targetPeerId: PeerId): ICluster => {
-		const target = nodes.find(n => n.peerId.equals(targetPeerId));
-		if (!target) {
-			throw new Error(`Unknown peer: ${targetPeerId.toString()}`);
-		}
+	// Cluster traffic from one node to another, resolved per call: a delivery always reaches the target's
+	// CURRENT member, so a restarted node answers with its new instance.
+	const createClusterClient = (sender: PeerId, targetPeerId: PeerId): ICluster => {
+		const senderStr = sender.toString();
 		const targetStr = targetPeerId.toString();
+		/** One delivery over the link. `deliver` runs at the target, and reads its member only once `reach` has
+		 *  let the delivery in: a spec may restart the target while its hook holds one. */
+		const send = <T>(deliver: (target: MeshNode) => Promise<T>): Promise<T> =>
+			crossLink(senderStr, targetStr, 'cluster', target => target
+				? deliver(target)
+				: Promise.reject(new Error(`Unknown peer: ${targetStr}`)));
 		// Awaits the spec's hook, so a delivery it holds arrives when it says and not before.
 		const reach = async (record: ClusterRecord, carried: readonly ClusterRecord[]): Promise<void> => {
 			await failures.onClusterDelivery?.(targetStr, record, carried);
@@ -726,7 +796,7 @@ export async function createMesh(nodeCount: number, options: MeshOptions): Promi
 		};
 		const carryUnaware = (): boolean => failures.carryUnawarePeers?.has(targetStr) === true;
 		/** The member's answer, without its `acceptsCarried` stamp when it plays an older build. */
-		const answerFrom = async (record: ClusterRecord): Promise<ClusterRecord> => {
+		const answerFrom = async (target: MeshNode, record: ClusterRecord): Promise<ClusterRecord> => {
 			const answer = await target.clusterMember.update(record);
 			const own = answer.applyOutcomes?.[targetStr];
 			if (!carryUnaware() || own === undefined) return answer;
@@ -734,20 +804,24 @@ export async function createMesh(nodeCount: number, options: MeshOptions): Promi
 			return { ...answer, applyOutcomes: { ...answer.applyOutcomes, [targetStr]: unstamped } };
 		};
 		return {
-			async update(record: ClusterRecord): Promise<ClusterRecord> {
-				await reach(record, []);
-				return await answerFrom(record);
+			update(record: ClusterRecord): Promise<ClusterRecord> {
+				return send(async target => {
+					await reach(record, []);
+					return await answerFrom(target, record);
+				});
 			},
 			// The member side runs the SAME loop `ClusterService` does, so carried records are applied
 			// ahead of the request's own record here exactly as over the wire. Mesh nodes are always
 			// members of the records they are sent and learn no addresses, so the loop's address and
 			// redirect steps have nothing to do. An older build ignores the carried records, which then
 			// read as not delivered.
-			async updateCarrying(record: ClusterRecord, carried: readonly ClusterRecord[]): Promise<{ answer: ClusterRecord; carried: CarriedOutcome[] }> {
-				await reach(record, carried);
-				const arriving = carryUnaware() ? [] : carried.filter(owed => failures.dropCarried?.(targetStr, owed) !== true);
-				const outcomes = await applyCarriedRecords(arriving, { cluster: target.clusterMember, selfId: targetStr, log: carriedLog });
-				return { answer: await answerFrom(record), carried: readCarriedOutcomes(carried, outcomes) };
+			updateCarrying(record: ClusterRecord, carried: readonly ClusterRecord[]): Promise<{ answer: ClusterRecord; carried: CarriedOutcome[] }> {
+				return send(async target => {
+					await reach(record, carried);
+					const arriving = carryUnaware() ? [] : carried.filter(owed => failures.dropCarried?.(targetStr, owed) !== true);
+					const outcomes = await applyCarriedRecords(arriving, { cluster: target.clusterMember, selfId: targetStr, log: carriedLog });
+					return { answer: await answerFrom(target, record), carried: readCarriedOutcomes(carried, outcomes) };
+				});
 			}
 		};
 	};
@@ -766,28 +840,26 @@ export async function createMesh(nodeCount: number, options: MeshOptions): Promi
 		// existed to expose. Transfer now happens where it does in production: through
 		// `acquireBlockFromCohort` below, gated on a corroborated revision.
 		/**
-		 * One request reaching `peerId`: counted, then refused when this node was restarted or the peer
-		 * is silent. Silence REJECTS, mirroring what a dial failure does to the production callbacks — the
-		 * coordinator must count it as "did not answer", never as an absent claim (a resolved `undefined`
-		 * remains the peer answering "I hold nothing").
+		 * One consult request to `peerId`: refused when this node was restarted, else counted and sent, and
+		 * refused at the far end when the peer is silent. Silence REJECTS, mirroring what a dial failure does
+		 * to the production callbacks — the coordinator must count it as "did not answer", never as an absent
+		 * claim (a resolved `undefined` remains the peer answering "I hold nothing").
 		 */
-		const reachConsulted = (peerId: PeerId): MeshNode | undefined => {
-			if (lifetime.stopped) throw stoppedError();
+		const consult = <T>(peerId: PeerId, answer: (target: MeshNode | undefined) => Promise<T>): Promise<T> => {
+			if (lifetime.stopped) return Promise.reject(stoppedError());
 			countConsult(node.peerId, peerId);
-			if (failures.silentPeers?.has(peerId.toString())) {
-				throw new Error(`Peer ${peerId.toString()} is silent`);
-			}
-			return nodes.find(n => n.peerId.equals(peerId));
+			const peerIdStr = peerId.toString();
+			return crossLink(node.peerId.toString(), peerIdStr, 'consult', target => failures.silentPeers?.has(peerIdStr)
+				? Promise.reject(new Error(`Peer ${peerIdStr} is silent`))
+				: answer(target));
 		};
 		// Each answer is projected by the SAME function production's callbacks use (`claimFromConsultAnswer`):
 		// the claim, its proof, and the archive the acquisition then reuses.
-		const clusterLatestCallback: ClusterLatestCallback = async (peerId: PeerId, blockId: BlockId, context?, held?): Promise<ClusterLatestAnswer | undefined> => {
-			const target = reachConsulted(peerId);
-			return target ? claimFromConsultAnswer(await consultAnswerOf(target, blockId, context, held)) : undefined;
-		};
+		const clusterLatestCallback: ClusterLatestCallback = (peerId: PeerId, blockId: BlockId, context?, held?): Promise<ClusterLatestAnswer | undefined> =>
+			consult(peerId, async target =>
+				target ? claimFromConsultAnswer(await consultAnswerOf(target, blockId, context, held)) : undefined);
 		// Serves each block as a real peer's sync service serves a batched consult, content budget included.
-		const clusterLatestBatchCallback: ClusterLatestBatchCallback = async (peerId, asks) => {
-			const target = reachConsulted(peerId);
+		const clusterLatestBatchCallback: ClusterLatestBatchCallback = (peerId, asks) => consult(peerId, async target => {
 			const served: Array<[BlockId, SyncBlockAnswer]> = [];
 			// Each question carries its own read's context: one request can gather the background consults of several reads.
 			for (const { blockId, held, context } of asks) {
@@ -795,7 +867,7 @@ export async function createMesh(nodeCount: number, options: MeshOptions): Promi
 			}
 			const fitted = fitConsultContent(served, CONSULT_RESPONSE_CONTENT_BUDGET_BYTES);
 			return { answers: new Map(fitted.map(([blockId, answer]) => [blockId, claimFromConsultAnswer(answer)])) };
-		};
+		});
 		// The node's own (partition-aware) key-network view — the SAME instance the member's admission
 		// derivation reads, matching real Libp2pKeyPeerNetwork behavior.
 		const nodeKeyNetwork = node.keyNetwork;
@@ -805,7 +877,7 @@ export async function createMesh(nodeCount: number, options: MeshOptions): Promi
 			// the client is made, because `ClusterCoordinator` also sends from a commit-retry timer that
 			// can fire long after a restart.
 			(targetPeerId: PeerId): ICluster => {
-				const client = createClusterClient(targetPeerId);
+				const client = createClusterClient(node.peerId, targetPeerId);
 				return {
 					async update(record: ClusterRecord): Promise<ClusterRecord> {
 						if (lifetime.stopped) throw stoppedError();
@@ -836,7 +908,7 @@ export async function createMesh(nodeCount: number, options: MeshOptions): Promi
 			// The read path's transfer mechanism — the SAME instance the member uses on the commit
 			// path, mirroring how `libp2p-node-base` shares one `reconcileBlock` between both.
 			acquireBlockFromCohort: reconcileByPeer.get(node.peerId.toString())!,
-			blockLineageCallback: makeAskLineage(nodes, failures, lifetime),
+			blockLineageCallback: makeAskLineage(crossLink, node.peerId.toString(), failures, lifetime),
 			onBlockHolders: options.onBlockHolders && ((holders) => options.onBlockHolders!(node, holders)),
 			durabilityWindowFor: options.durabilityWindowFor
 		});
@@ -1045,8 +1117,9 @@ export const buildNetworkTransactors = (mesh: Mesh, options: BuildTransactorOpti
 
 function meshTransactor(mesh: Mesh, options: BuildTransactorOptions, localNode: MeshNode | undefined): ITransactor {
 	const repoByPeer = new Map<string, IRepo>();
+	const crossLink = makeCrossLink(mesh.nodes, mesh.failures);
 	for (const node of mesh.nodes) {
-		repoByPeer.set(node.peerId.toString(), repoAsReachedBy(node, localNode, options.wrapRepo));
+		repoByPeer.set(node.peerId.toString(), repoAsReachedBy(node, localNode, crossLink, options.wrapRepo));
 	}
 	return new NetworkTransactor({
 		timeoutMs: options.timeoutMs ?? 5_000,
@@ -1092,16 +1165,18 @@ function selfFirstReadKeyNetwork(shared: IKeyNetwork, self: MeshNode): IKeyNetwo
 /**
  * `target`'s repo as the transactor running on `reader` reaches it, with the layers production puts
  * between the two: the reader states what it holds on every read it sends to another machine
- * (`stateHoldingsOnReads`, as the plugin's `getRepo` does), then the transport (`wrapRepo`, where a spec
- * injects its faults), then the receiving service binding the read to the peer it arrived from
+ * (`stateHoldingsOnReads`, as the plugin's `getRepo` does), then the transport (the simulated link, and
+ * `wrapRepo`, where a spec injects its faults), then the receiving service binding the read to the peer it arrived from
  * (`RepoService` passing the connection's peer as `asker`). A transactor that runs on no node, and a node
  * reaching itself, get neither end, as in production.
  */
-function repoAsReachedBy(target: MeshNode, reader: MeshNode | undefined, wrapRepo: BuildTransactorOptions['wrapRepo']): IRepo {
+function repoAsReachedBy(target: MeshNode, reader: MeshNode | undefined, crossLink: CrossLink, wrapRepo: BuildTransactorOptions['wrapRepo']): IRepo {
 	const coordinator = currentCoordinatorOf(target);
 	if (!reader || reader === target) return wrapRepo ? wrapRepo(coordinator, target) : coordinator;
-	const received = arrivingFrom(coordinator, reader.peerId.toString());
-	const sent = wrapRepo ? wrapRepo(received, target) : received;
+	const readerStr = reader.peerId.toString();
+	const targetStr = target.peerId.toString();
+	const received = arrivingFrom(coordinator, readerStr);
+	const sent = overLink(wrapRepo ? wrapRepo(received, target) : received, send => crossLink(readerStr, targetStr, 'repo', send));
 	// The reader's store is looked up per read: `Mesh.restart` gives a node a new one.
 	return stateHoldingsOnReads(sent, { heldRevisions: blockIds => reader.storageRepo.heldRevisions(blockIds) });
 }
@@ -1120,6 +1195,19 @@ function currentCoordinatorOf(node: MeshNode): IRepo {
 		commit: (request, options) => current().commit(request, options),
 		pendMany: (requests, options) => current().pendMany!(requests, options),
 		commitMany: (requests, options) => current().commitMany!(requests, options)
+	};
+}
+
+/** `repo` with every call to it sent through `cross`. */
+function overLink(repo: IRepo, cross: <T>(send: () => Promise<T>) => Promise<T>): IRepo {
+	const { pendMany, commitMany } = forwardedBatchMethods(repo);
+	return {
+		get: (blockGets, options) => cross(() => repo.get(blockGets, options)),
+		pend: (request, options) => cross(() => repo.pend(request, options)),
+		cancel: (actionRef, options) => cross(() => repo.cancel(actionRef, options)),
+		commit: (request, options) => cross(() => repo.commit(request, options)),
+		...(pendMany ? { pendMany: (requests, options) => cross(() => pendMany(requests, options)) } : {}),
+		...(commitMany ? { commitMany: (requests, options) => cross(() => commitMany(requests, options)) } : {})
 	};
 }
 
