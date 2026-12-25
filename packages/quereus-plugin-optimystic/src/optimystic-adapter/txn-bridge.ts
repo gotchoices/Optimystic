@@ -1613,11 +1613,12 @@ export class TransactionBridge {
     // NOTE: the batch pends each tree at the revision this handle currently holds for it — the
     // coordinator does not refresh before its first attempt, where the sweep's `updateAndSync`
     // did. A tree a rival advanced since this handle last refreshed it therefore costs one
-    // refused attempt plus the first backoff (about 50–100 ms) before the retry pends fresh; a
-    // tree this node's own replica is behind on is accepted at pend and costs a refused commit
-    // plus a retry round instead, which the coordinator finishes forward. Fine at current
-    // scale; if contended legacy commits ever show that latency, refresh the batch's
-    // collections here before committing.
+    // refused attempt before the retry pends fresh: the refused pend, its cancel and the first
+    // backoff, about 0.9 s on a link with a 300 ms round trip. A tree this node's own replica is
+    // behind on is accepted at pend and costs a refused commit plus a retry round instead, which
+    // the coordinator finishes forward. An index is not read before an insert, so this needs no
+    // contention, only another machine having written last; the fix is backlog
+    // `debt-an-insert-into-an-indexed-table-is-refused-once-after-another-machine-writes`.
     const coordinator = new TransactionCoordinator(
       transactor,
       new Map(collections.map(collection => [collection.id, collection])),

@@ -23,7 +23,7 @@ With inserts at random intervals averaging 5 s, the indexed table took 1.47 atte
 
 ## Why this is filed now
 
-The first `NOTE:` in `commitBatchLegacy` records this as acceptable, at "about 50–100 ms", and says to refresh the batch's collections before committing "if contended legacy commits ever show that latency". The condition has been met: the cost is about 0.9 s on this link, because the refused pend and its cancel are consensus rounds of their own, and it does not need contention.
+The first `NOTE:` in `commitBatchLegacy` used to record this as acceptable, at "about 50–100 ms", to be fixed by refreshing the batch's collections before committing "if contended legacy commits ever show that latency". The condition has been met, and the `NOTE:` now names this ticket: the cost is about 0.9 s on this link, because the refused pend and its cancel are consensus rounds of their own, and it does not need contention.
 
 ## Expected behaviour
 

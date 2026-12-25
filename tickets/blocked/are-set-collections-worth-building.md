@@ -29,7 +29,7 @@ A **set collection** is the proposed second kind of storage, for tables whose ro
 
 ## What was measured
 
-Machines inserting unrelated rows into one SQL table over a link with a 300 ms round trip. That figure was chosen to stand for a slow connection, such as phones reaching each other through a relay; it was not measured on real phones. Seconds per insert, median / worst. "Alone" is one machine writing in a group of that size. "Own table" is every machine writing at once, each to a table of its own.
+Machines inserting unrelated rows into one SQL table over a link with a 300 ms round trip. That figure was chosen to stand for a slow connection, such as phones reaching each other through a relay; it was not measured on real phones. Seconds per insert, median / worst, over the inserts that were saved. "Alone" is one machine writing in a group of that size. "Own table" is every machine writing at once, each to a table of its own.
 
 | each machine inserts | machines | alone | own table | one shared table | failed, shared |
 |---|---|---|---|---|---|
@@ -64,6 +64,6 @@ The work: describe the pattern and when to use it in the plugin's README and in 
 
 ## Option C: build set collections
 
-Right if groups with many writers are expected soon, or if 1 to 2 s per save is itself the problem. Beyond what B gives, it could shorten a save from 6 round trips to 1 or 2 in groups of four or more, and from 3 to 1 or 2 in a group of two, once `feat-set-write-finishes-on-storage-receipts` is also built. It is a second storage model to maintain, and it only helps tables that never update or delete.
+Right if groups with many writers are expected soon, or if 1 to 2 s per save is itself the problem. Beyond what B gives, it could, by estimate and not measurement, shorten a save from 6 round trips to 1 or 2 in groups of four or more, and from 3 to 1 or 2 in a group of two, once `feat-set-write-finishes-on-storage-receipts` is also built. It is a second storage model to maintain, and it only helps tables that never update or delete.
 
 The work: move `feat-set-collection-keeps-rows-without-an-order` from `backlog/` to `plan/`, remove its "Promote only if" sentence, and say in `docs/crdt-sync.md` that the series has started.

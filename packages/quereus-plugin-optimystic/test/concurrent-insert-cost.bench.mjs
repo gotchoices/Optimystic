@@ -394,8 +394,8 @@ async function runGrid() {
 	const reps = Number(process.env.REPS ?? (process.env.FULL === '1' ? 3 : 1));
 	const summaries = [];
 	const jobs = cells.map(cell => ({ cell, runs: [] })).flatMap(entry => Array.from({ length: reps }, () => entry));
-	const finish = async (entry, process) => {
-		entry.runs.push(await process.run());
+	const finish = async (entry, launched) => {
+		entry.runs.push(await launched.run());
 		if (entry.runs.length < reps) return;
 		const summary = summarize(entry.cell, entry.runs);
 		summaries.push(summary);
@@ -409,9 +409,9 @@ async function runGrid() {
 	// Zero-delay cells are processor-bound: measured after those and one at a time, with nothing else loading.
 	const undelayed = jobs.filter(({ cell }) => cell.linkOneWayMs === 0);
 	while (undelayed.length > 0) {
-		const batch = undelayed.splice(0, LOADED_AT_ONCE).map(entry => ({ entry, process: launch(entry.cell) }));
-		await Promise.all(batch.map(({ process }) => process.loaded));
-		for (const { entry, process } of batch) await finish(entry, process);
+		const batch = undelayed.splice(0, LOADED_AT_ONCE).map(entry => ({ entry, launched: launch(entry.cell) }));
+		await Promise.all(batch.map(({ launched }) => launched.loaded));
+		for (const { entry, launched } of batch) await finish(entry, launched);
 	}
 
 	const faults = summaries.flatMap(summary => [
