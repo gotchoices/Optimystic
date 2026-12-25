@@ -890,8 +890,9 @@ export class TransactionCoordinator {
 	 * The retry loop behind {@link commit} and {@link commitEntry}: the driver's opening step
 	 * (`prepare`, or a refresh round), every attempt, and the refresh rounds between them, over the
 	 * `driver`'s steps and the budget `options` sets ({@link RetryBudget}). Records what it learns in
-	 * `cycle`; the caller owns turning a failure into the right report. On success, reports every participant the cycle saved together with what the
-	 * final attempt committed (see {@link commit}'s return).
+	 * `cycle`; the caller owns turning a failure into the right report. On success, reports every
+	 * participant the cycle saved together with what the final attempt committed (see {@link commit}'s
+	 * return).
 	 *
 	 * Only a CLEAN stale loss is retried. A partial landing on a hard failure, an expired transaction,
 	 * an unavailable transactor, etc. all propagate unchanged. Once a refresh round has saved a
@@ -943,11 +944,10 @@ export class TransactionCoordinator {
 	 * write could not be finished YET. Runs after a refused attempt, and ahead of the first one for a
 	 * driver that `opensWithRefresh`; a transaction's opening {@link refreshStaged} is not a round.
 	 *
-	 * Re-reading fresh state before re-attempting is what lets the
-	 * next attempt pend against current revisions (mirrors how Collection.sync calls updateInternal()
-	 * before retrying), and a participant whose log tail landed despite the reported loss finds its
-	 * own entry here and FINISHES that action before consuming it (Collection.completeOwnEntry, from
-	 * the attempt the previous one retained).
+	 * Re-reading fresh state before re-attempting is what lets the next attempt pend against current
+	 * revisions (mirrors how Collection.sync calls updateInternal() before retrying), and a participant
+	 * whose log tail landed despite the reported loss finds its own entry here and FINISHES that action
+	 * before consuming it (Collection.completeOwnEntry, from the attempt the previous one retained).
 	 *
 	 * When finishing is refused for a cause that can clear, the refresh — not the commit — is what
 	 * gets retried: the participant's log entry is already durable, and once a refresh adopts a newer
@@ -1080,10 +1080,10 @@ export class TransactionCoordinator {
 	 * transforms alone: an action can be staged and have changed no block — a delete of an index
 	 * entry this instance's stale view never held (the shape `blind-index-delete-is-logged-but-
 	 * never-applied` fixed for the single-collection path) — and such a collection MUST still take
-	 * part. Its stale pend is refused, and the refresh between attempts replays the action against
-	 * the adopted revision, where it finds the entry and produces the delete the retry commits.
-	 * Filtering on transforms dropped it from the batch entirely, so the row went and its index
-	 * entry stayed behind, on every node. */
+	 * part. A refresh, the opening one ({@link refreshStaged}) or one after its stale pend is refused,
+	 * replays the action against the adopted revision, where it finds the entry and produces the
+	 * delete the next attempt commits. Filtering on transforms dropped it from both the refresh and
+	 * the batch, so the row went and its index entry stayed behind, on every node. */
 	private stagedCollections(): { collectionId: CollectionId; collection: Collection<any>; transforms: Transforms }[] {
 		return Array.from(this.collections.entries())
 			.filter(([, collection]) => collection.hasUnsyncedChanges())

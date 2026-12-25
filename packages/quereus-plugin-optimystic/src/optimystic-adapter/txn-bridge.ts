@@ -1595,7 +1595,8 @@ export class TransactionBridge {
    *   refusal thrown by one of the coordinator's refreshes, before its first attempt or between
    *   attempts — the losing writer's replay of a key, unique value or row a rival won): the
    *   coordinator restored every tracker to its pre-append state and threw; the bridge rolls
-   *   the trees back to their pre-transaction snapshots and maps a guard refusal to the ordinary constraint message.
+   *   the trees back to their pre-transaction snapshots and maps a guard refusal to the
+   *   ordinary constraint message.
    * - **A commit-phase split** (`CoordinatorPartialCommitError`: some collections committed
    *   durably after every pend succeeded, and one was still refused when the coordinator's
    *   retry budget ended — a returned refusal, such as this node's own replica being behind

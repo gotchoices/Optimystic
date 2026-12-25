@@ -302,12 +302,11 @@ describe('Concurrent same-key INSERT refusal (two handles, one FileRawStorage di
 		//
 		// Before the legacy multi-tree commit became one pended batch, the per-tree sweep
 		// flushed U (durably committing it) and only THEN hit T's refusal — a mid-sweep
-		// split reported as a PartialCommitError. Now both trees are pended before either
-		// is committed: T's stale pend is refused, the refresh before the retry replays T's
-		// insert against the rival's commit and the key guard refuses it, and the whole
-		// transaction rolls back with nothing durable — the client sees the bare mapped
-		// UNIQUE message. (The residual — a commit that fails permanently AFTER every pend
-		// succeeded — is covered by an injected commit failure in
+		// split reported as a PartialCommitError. Now both trees are refreshed before either is
+		// sent: T's refresh replays its insert against the rival's commit and the key guard
+		// refuses it, and the whole transaction rolls back with nothing durable — the client
+		// sees the bare mapped UNIQUE message. (The residual — a commit that fails permanently
+		// AFTER every pend succeeded — is covered by an injected commit failure in
 		// legacy-commit-atomicity.spec.ts.)
 		const uriT = 'tree://race/partial-t';
 		const uriU = 'tree://race/partial-u';

@@ -172,9 +172,9 @@ describe('Concurrent same-VALUE refusal on a secondary UNIQUE column (two handle
 			const message = rejected[0]!.reason instanceof Error ? rejected[0]!.reason.message : String(rejected[0]!.reason);
 			// The refusal is the plain UNIQUE-column message of a clean rollback. Both of the
 			// loser's trees (main table and unique index) are pended before either is
-			// committed, so the rival's win is met at pend — or at the refresh before the
-			// retry, where the index-tree replay refuses the value — while nothing of the
-			// loser's is durable. Never a torn commit (`not atomic`), never two rows.
+			// committed, so the rival's win is met at pend, or at a refresh (before the first
+			// attempt or a retry) where the index-tree replay refuses the value, while nothing
+			// of the loser's is durable. Never a torn commit (`not atomic`), never two rows.
 			expect(message, `the loser is refused naming T.v (${outcomes})`).to.match(UNIQUE_T_V);
 			expect(message.toLowerCase(), `no partial-commit signal (${outcomes})`).to.not.contain('not atomic');
 

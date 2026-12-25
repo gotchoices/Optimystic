@@ -168,8 +168,8 @@ This document describes the architecture for multi-collection transactions in Op
 >   losing response says so via `StaleFailure.conflict`, read through
 >   `isConflictFailure`; nothing durable) is now re-driven
 >   **automatically** by `coordinator.commit()`: a bounded, jittered backoff retry
->   that re-reads each collection to fresh revisions between attempts, as the commit did
->   for each one it writes before the first (the same default policy as `Collection.sync` — see
+>   that re-reads each collection to fresh revisions between attempts, in addition to the
+>   refresh the commit opens with (the same default policy as `Collection.sync` — see
 >   [`utility/backoff.ts`](../packages/db-core/src/utility/backoff.ts), including the
 >   rule that stops sleeping once a write has lost `SlotHoldAfterLosses` attempts to
 >   confirmed committed revisions, the latest included, because cohort members then hold
@@ -193,7 +193,8 @@ This document describes the architecture for multi-collection transactions in Op
 >   out of the box, so a caller that passes no options gets bounded retry rather
 >   than an immediate failure.
 > - A **hard** clean failure (PEND rejected for storage/policy reasons, an expired
->   transaction, an unavailable transactor) is **not** retried — it still throws a
+>   transaction, an unavailable transactor, a collection the opening refresh could not
+>   read) is **not** retried — it still throws a
 >   plain error immediately, preserving the historical fail-fast behaviour. Such a
 >   rejection carries no `conflict` flag and no `missing`/`pending` evidence, which
 >   is exactly what keeps it out of the retry loop.
