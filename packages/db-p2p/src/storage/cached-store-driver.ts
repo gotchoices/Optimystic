@@ -68,6 +68,19 @@ function addCovered(covered: CoveredInterval[], lo: number, hi: number): Covered
 }
 
 /**
+ * The revision numbers in `[lo, hi]` that `byRev` holds, ascending. Tests whichever is fewer, the
+ * numbers in the range or the revisions held: a read pinned at its collection's revision can span
+ * thousands of numbers above the block's own latest, and a read of the latest names one number of a
+ * history thousands long.
+ */
+function heldRevisions(byRev: ReadonlyMap<number, unknown>, lo: number, hi: number): number[] {
+	if (hi - lo < byRev.size) {
+		return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i).filter(rev => byRev.has(rev));
+	}
+	return [...byRev.keys()].filter(rev => rev >= lo && rev <= hi).sort((a, b) => a - b);
+}
+
+/**
  * Per-block revision map: point values plus the intervals over which the cache's knowledge
  * is COMPLETE. A rev inside `covered` with no `byRev` entry is provably absent; a rev
  * outside `covered` is unknown. `gen` increments on every mutation so an in-flight
@@ -582,22 +595,8 @@ export class CachedStoreDriver<V extends StoredValue = Uint8Array> implements Ra
 			this.pool.touch(entry);
 			// Snapshot before yielding (drain-before-yield): concurrent writes during the
 			// consumer's awaits must not mutate what this iteration yields.
-			// NOTE: this walks every integer in [lo, hi], not just the present revs — fine
-			// while revisions are dense (one per commit) and callers bound `hi` by a real
-			// `latest.rev`. If a sparse or very wide range ever appears here, iterate
-			// `byRev`'s keys sorted instead.
-			const out: [number, V][] = [];
-			if (reverse) {
-				for (let rev = hi; rev >= lo; rev--) {
-					const value = revs.byRev.get(rev);
-					if (value !== undefined) out.push([rev, value]);
-				}
-			} else {
-				for (let rev = lo; rev <= hi; rev++) {
-					const value = revs.byRev.get(rev);
-					if (value !== undefined) out.push([rev, value]);
-				}
-			}
+			const out = heldRevisions(revs.byRev, lo, hi).map((rev): [number, V] => [rev, revs.byRev.get(rev)!]);
+			if (reverse) out.reverse();
 			yield* out;
 			return;
 		}

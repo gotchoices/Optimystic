@@ -56,6 +56,9 @@ export class MemoryStoreDriver implements RawStoreDriver {
 		// Drain into an array before yielding (drain-before-yield contract): the
 		// consumer awaits between yields, and a Map has no live cursor to pin, but
 		// this keeps the memory driver's semantics identical to the native backends.
+		// NOTE: tests every number in the range, and a read pinned at its collection's revision can span
+		// thousands above the block's latest: 0.5 ms at 3900 numbers, 16 ms at 100,000. If that ever matters,
+		// keep a per-block map of revisions and test whichever is fewer, as CachedStoreDriver does.
 		const results: [number, Uint8Array][] = [];
 		for (let rev = lo; rev <= hi; rev++) {
 			const value = this.revisions.get(this.revisionKey(blockId, rev));
